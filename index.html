@@ -456,6 +456,14 @@
       moleLip:    'Lunar sobre el labio'
     };
 
+    // ---- Herencia y dibujo por dificultad (fuente única de verdad, T-05) ----
+    // Intensidad: cuánto se separa cada variante de la cara media al dibujarla (1 = máximo).
+    const TRAIT_INTENSITY = { easy: 0.85, medium: 0.75, hard: 0.65 };
+    // Peso del progenitor dominante en cada rasgo heredado; el resto se mezcla del otro progenitor.
+    const DOMINANCE = { easy: 0.85, medium: 0.72, hard: 0.62 };
+    // El color de pelo apenas se mezcla (solo un matiz) para evitar tonos artificiales.
+    const HAIR_COLOR_DOMINANCE = 0.9;
+
     // Helper: pick random element with RNG
     const pick = (arr, rng) => arr[Math.floor(rng() * arr.length)];
 
@@ -604,6 +612,20 @@
         shirtColor: pick(SHIRT_COLORS, rng)
       };
 
+      // Herencia mezclada: cada rasgo viene sobre todo del progenitor dominante,
+      // con un porcentaje del otro (el renderer interpola las medidas de ambas variantes).
+      const w = DOMINANCE[difficulty] ?? DOMINANCE.medium;
+      const otherOf = (src) => (src === parentA ? parentB : parentA);
+      dna.mix = {
+        faceShape: { other: otherOf(faceSrc).faceShape, w },
+        eyeShape:  { other: otherOf(eyeSrc).eyeShape, w },
+        eyeColor:  { other: otherOf(eyeSrc).eyeColor, w },
+        eyebrows:  { other: otherOf(browSrc).eyebrows, w },
+        nose:      { other: otherOf(noseSrc).nose, w },
+        mouth:     { other: otherOf(mouthSrc).mouth, w },
+        hairColor: { other: otherOf(hairColorSrc).hairColor, w: HAIR_COLOR_DOMINANCE }
+      };
+
       return { dna, inheritedFromA, inheritedFromB };
     }
 
@@ -666,13 +688,48 @@
       return pairs;
     }
 
-    function buildDecoyWithTargets(rng, child, existing, splitHair, forcedSkinId, minSim, maxSim, requiredTotal, parentA, parentB, minUnexplainedGap) {
+    // ---- Coartada de pelo: algunos señuelos llevan un pelo igual o parecido al del objetivo ----
+    const HAIR_STYLE_FAMILY = {
+      shortCrop: 'short', buzz: 'short', sidePart: 'short',
+      curlyShort: 'curly', curlyAfro: 'curly',
+      bob: 'mid', shaggy: 'mid',
+      longWavy: 'long', braids: 'long', bun: 'long'
+    };
+    const HAIR_COLOR_FAMILY = {
+      black: 'dark', darkBrown: 'dark', chestnut: 'warm', auburn: 'warm', blonde: 'light', silver: 'light'
+    };
+    // Plan por dificultad: 'same' (peinado y color iguales), 'sameStyle', 'sameColor' o 'similar' (de la misma familia, pero distinto).
+    const HAIR_ALIBI_PLAN = {
+      easy: [],
+      medium: ['same', 'similar'],
+      hard: ['sameStyle', 'sameColor', 'similar']
+    };
+
+    function pickSibling(value, familyMap, all, rng) {
+      const fam = familyMap[value];
+      const siblings = all.filter(v => v !== value && familyMap[v] === fam);
+      return siblings.length ? pick(siblings, rng) : pick(all.filter(v => v !== value), rng);
+    }
+
+    function applyHairAlibi(d, child, mode, rng) {
+      const colorIds = HAIR_COLORS.map(h => h.id);
+      if (mode === 'same') { d.hairStyle = child.hairStyle; d.hairColor = child.hairColor; }
+      else if (mode === 'sameStyle') { d.hairStyle = child.hairStyle; d.hairColor = pickSibling(child.hairColor, HAIR_COLOR_FAMILY, colorIds, rng); }
+      else if (mode === 'sameColor') { d.hairColor = child.hairColor; d.hairStyle = pickSibling(child.hairStyle, HAIR_STYLE_FAMILY, HAIR_STYLES, rng); }
+      else if (mode === 'similar') {
+        d.hairStyle = pickSibling(child.hairStyle, HAIR_STYLE_FAMILY, HAIR_STYLES, rng);
+        d.hairColor = pickSibling(child.hairColor, HAIR_COLOR_FAMILY, colorIds, rng);
+      }
+    }
+
+    function buildDecoyWithTargets(rng, child, existing, splitHair, forcedSkinId, minSim, maxSim, requiredTotal, parentA, parentB, minUnexplainedGap, hairMode = null) {
       const pool = [parentA, parentB, ...existing];
       let best = null;
       let bestPenalty = Infinity;
 
       for (let tries = 0; tries < 70; tries++) {
         const d = createRandomDNA(rng, forcedSkinId);
+        if (hairMode) applyHairAlibi(d, child, hairMode, rng);
 
         // In Medium/Hard, occasionally inject 1-2 traits from the child so decoys are credible red herrings
         if (minSim > 0 && rng() < 0.65) {
@@ -682,11 +739,14 @@
           else if (traitRoll === 'eyebrows') d.eyebrows = child.eyebrows;
           else if (traitRoll === 'nose') d.nose = child.nose;
           else if (traitRoll === 'mouth') d.mouth = child.mouth;
-          else if (traitRoll === 'hairStyle') d.hairStyle = child.hairStyle;
-          else if (traitRoll === 'hairColor') d.hairColor = child.hairColor;
+          else if (traitRoll === 'hairStyle' && !hairMode) d.hairStyle = child.hairStyle;
+          else if (traitRoll === 'hairColor' && !hairMode) d.hairColor = child.hairColor;
         }
 
-        const sim = similarityToChild(d, child, splitHair);
+        // Con coartada de pelo, la similitud se mide sin el pelo (ya se ha forzado a propósito)
+        const sim = hairMode
+          ? similarityToChild({ ...d, hairStyle: '_', hairColor: '_' }, child, splitHair)
+          : similarityToChild(d, child, splitHair);
         const tooClose =
           countCoreDifferences(d, parentA) < 3 ||
           countCoreDifferences(d, parentB) < 3 ||
@@ -789,11 +849,13 @@
           }
         }
 
+        const hairPlan = (HAIR_ALIBI_PLAN[difficulty] || []).slice(0, numDecoys);
         const decoys = [];
         for (let i = 0; i < numDecoys; i++) {
           const d = buildDecoyWithTargets(
             rng, child, decoys, splitHair, decoySkinPlan[i],
-            minSim, maxSim, requiredTotal, parentA, parentB, minUnexplainedGap
+            minSim, maxSim, requiredTotal, parentA, parentB, minUnexplainedGap,
+            hairPlan[i] || null
           );
           decoys.push(d);
         }
@@ -828,328 +890,433 @@
     }
 
     // =========================================================================
-    // 4. EDITORIAL REALISTIC SVG PORTRAIT RENDERER
+    // 4. PORTRAIT RENDERER (v0.4 · T-05) — ilustración plana cuidada
+    // Reglas del molde (ver MF-DESIGN §5):
+    //  - Sin contorno negro: cada pieza se perfila con una versión oscura de su
+    //    propio color (piel, pelo, ropa).
+    //  - Sombra plana en un lado de la cara + sombra que proyecta el pelo.
+    //  - Geometría paramétrica: la forma de cara fija las anclas (ojos, nariz,
+    //    boca, nacimiento del pelo) y el resto de piezas se colocan desde ellas.
+    //  - Cada variante de rasgo es un vector de medidas; el dibujo se acerca a la
+    //    cara media según TRAIT_INTENSITY y el hijo interpola las medidas de sus
+    //    progenitores según dna.mix (herencia mezclada).
     // =========================================================================
     let svgUid = 0;
 
-    function renderPortraitSVG(dna) {
+    const FACE_GEOM = {
+      // Lado derecho del rostro [dx, y] desde el centro x=80; se refleja.
+      oval:   [[0, 46], [24, 48], [36, 62], [39, 90], [34, 116], [20, 135], [0, 142]],
+      round:  [[0, 50], [28, 52], [42, 66], [46, 94], [42, 117], [26, 133], [0, 137]],
+      square: [[0, 47], [30, 48], [41, 60], [42, 92], [41, 122], [31, 135], [0, 137]],
+      heart:  [[0, 47], [31, 49], [45, 63], [43, 88], [31, 113], [13, 134], [0, 143]],
+      long:   [[0, 39], [23, 41], [33, 57], [34, 94], [31, 127], [18, 147], [0, 154]]
+    };
+
+    function smoothClosedPath(pts, tension = 1) {
+      const n = pts.length;
+      let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+      for (let i = 0; i < n; i++) {
+        const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
+        const k = tension / 6;
+        const c1 = [p1[0] + (p2[0] - p0[0]) * k, p1[1] + (p2[1] - p0[1]) * k];
+        const c2 = [p2[0] - (p3[0] - p1[0]) * k, p2[1] - (p3[1] - p1[1]) * k];
+        d += ` C${c1[0].toFixed(1)},${c1[1].toFixed(1)} ${c2[0].toFixed(1)},${c2[1].toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+      }
+      return d + ' Z';
+    }
+
+    function faceLayout(shape, k = 1, other = shape, w = 1) {
+      const base = FACE_GEOM.oval, A = FACE_GEOM[shape] || base, Bg = FACE_GEOM[other] || A;
+      const rs = A.map(([x, y], i) => {
+        const mx = x * w + Bg[i][0] * (1 - w), my = y * w + Bg[i][1] * (1 - w);
+        return [base[i][0] + (mx - base[i][0]) * k, base[i][1] + (my - base[i][1]) * k];
+      });
+      const top = rs[0][1];
+      const chinY = rs[rs.length - 1][1];
+      const pts = rs.map(([x, y]) => [80 + x, y]);
+      const left = rs.slice(1, -1).reverse().map(([x, y]) => [80 - x, y]);
+      const outline = pts.concat(left);
+      const tW = rs[2][0];                 // ancho en sienes
+      const cW = rs[3][0];                 // ancho en pómulos
+      const eyeY = top + (chinY - top) * 0.43;
+      const noseY = eyeY + (chinY - eyeY) * 0.40;
+      const mouthY = eyeY + (chinY - eyeY) * 0.66;
+      const hairY = top + (eyeY - top) * 0.34;   // línea de nacimiento del pelo
+      return { path: smoothClosedPath(outline), top, chinY, tW, cW, eyeY, noseY, mouthY, hairY, shape };
+    }
+
+    // Cúpula de cráneo: curva cúbica cuyo pico queda en `peak`.
+    function domeCtrlY(peak, endY) { return (peak - 0.25 * endY) / 0.75; }
+
+
+    // ---- Tablas de medidas por variante (la primera fila "_" es la cara media) ----
+    const EYE_PARAMS = {
+      _:          { w: 9,   up: -7.5, lo: 5,   inY: 0.5, outY: -0.5, flick: -1.5, lid: 0 },
+      almond:     { w: 9,   up: -7.5, lo: 5,   inY: 0.5, outY: -0.5, flick: -1.5, lid: 0 },
+      round:      { w: 8.2, up: -11,  lo: 9,   inY: 0,   outY: 0,    flick: -2.5, lid: 0 },
+      hooded:     { w: 9,   up: -4.5, lo: 4.5, inY: 0.5, outY: 1,    flick: -1,   lid: 1 },
+      upturned:   { w: 9.5, up: -7,   lo: 4.5, inY: 2,   outY: -5,   flick: -3.5, lid: 0 },
+      downturned: { w: 9.5, up: -7,   lo: 4,   inY: -2,  outY: 5,    flick: 2.5,  lid: 0 }
+    };
+    const BROW_PARAMS = {
+      _:        { th: 2.4, arch: 3,   sharp: 0.1, inner: 0,   op: 0.9 },
+      thick:    { th: 4.8, arch: 2.5, sharp: 0.1, inner: 0.5, op: 1 },
+      arched:   { th: 2.2, arch: 7,   sharp: 0.3, inner: 1,   op: 1 },
+      straight: { th: 3,   arch: 0.3, sharp: 0,   inner: 0,   op: 1 },
+      soft:     { th: 1.8, arch: 3,   sharp: 0,   inner: 0,   op: 0.5 },
+      angled:   { th: 2.6, arch: 5,   sharp: 1,   inner: 2.5, op: 1 }
+    };
+    const NOSE_PARAMS = {
+      _:        { width: 6,   bump: 0,   hook: 0,   ball: 0.4, bridge: 0.5, nostril: 0.3, up: 0 },
+      button:   { width: 5,   bump: 0,   hook: 0,   ball: 1,   bridge: 0,   nostril: 0.2, up: 0.5 },
+      straight: { width: 5.5, bump: 0,   hook: 0,   ball: 0.2, bridge: 1,   nostril: 0.2, up: 0 },
+      wide:     { width: 11,  bump: 0,   hook: 0,   ball: 0.5, bridge: 0.3, nostril: 0.6, up: 0 },
+      aquiline: { width: 5.5, bump: 4.5, hook: 2.2, ball: 0,   bridge: 1,   nostril: 0.1, up: -1 },
+      upturned: { width: 6.5, bump: 0,   hook: 0,   ball: 0.4, bridge: 0.2, nostril: 0.75, up: 3 }
+    };
+    const MOUTH_PARAMS = {
+      _:      { hw: 10, up: 2.2, lo: 3,   curve: 0.5, open: 0 },
+      smile:  { hw: 12, up: 2,   lo: 3,   curve: 3,   open: 7 },
+      full:   { hw: 11, up: 4.5, lo: 6.5, curve: 0,   open: 0 },
+      thin:   { hw: 10, up: 0.9, lo: 1.4, curve: 0,   open: 0 },
+      serene: { hw: 7,  up: 2.4, lo: 3.4, curve: 0.8, open: 0 },
+      wide:   { hw: 16, up: 1.4, lo: 2.6, curve: 3,   open: 0 }
+    };
+
+
+    function renderPortraitSVG(dna, difficulty = 'medium') {
       const uid = ++svgUid;
-      const hairObj = HAIR_COLORS.find(h => h.id === dna.hairColor) || HAIR_COLORS[0];
-      const eyeObj  = EYE_COLORS.find(e => e.id === dna.eyeColor) || EYE_COLORS[0];
-      const hairHex = hairObj.hex;
-      const hairHi  = hairObj.highlight;
-      const eyeHex  = eyeObj.hex;
-      const eyeRing = eyeObj.ring;
-      const stroke  = '#241E1C';
-      const skinBlush = dna.skinBlush || '#DF8B86';
-      const skinLip   = dna.skinLip || '#B86A66';
-
-      // --- Back Hair Layer ---
-      let backHair = '';
-      if (dna.hairStyle === 'longWavy') {
-        backHair = `
-          <path d="M30,76 C22,110 24,148 34,166 C48,162 56,166 66,164 L94,164 C104,166 112,162 126,166 C136,148 138,110 130,76 C124,34 36,34 30,76 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M36,96 C32,118 35,140 42,156" fill="none" stroke="${hairHi}" stroke-width="2" stroke-linecap="round" opacity="0.45"/>
-          <path d="M124,96 C128,118 125,140 118,156" fill="none" stroke="${hairHi}" stroke-width="2" stroke-linecap="round" opacity="0.45"/>`;
-      } else if (dna.hairStyle === 'bob') {
-        backHair = `
-          <path d="M32,76 C27,104 30,130 43,139 L117,139 C130,130 133,104 128,76 C122,36 38,36 32,76 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M38,94 C35,110 38,124 46,133" fill="none" stroke="${hairHi}" stroke-width="1.8" stroke-linecap="round" opacity="0.4"/>
-          <path d="M122,94 C125,110 122,124 114,133" fill="none" stroke="${hairHi}" stroke-width="1.8" stroke-linecap="round" opacity="0.4"/>`;
-      } else if (dna.hairStyle === 'curlyAfro') {
-        backHair = `
-          <g fill="${hairHex}" stroke="${stroke}" stroke-width="2">
-            <circle cx="80" cy="54" r="45"/>
-            <circle cx="40" cy="70" r="24"/>
-            <circle cx="120" cy="70" r="24"/>
-            <circle cx="36" cy="98" r="18"/>
-            <circle cx="124" cy="98" r="18"/>
-          </g>
-          <g fill="none" stroke="${hairHi}" stroke-width="1.8" stroke-linecap="round" opacity="0.42">
-            <path d="M52,26 Q62,20 72,26"/>
-            <path d="M86,24 Q98,20 108,28"/>
-            <path d="M28,64 Q24,74 30,82"/>
-            <path d="M132,64 Q136,74 130,82"/>
-          </g>`;
-      } else if (dna.hairStyle === 'bun') {
-        backHair = `
-          <circle cx="80" cy="25" r="19" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M68,20 Q80,13 92,20" fill="none" stroke="${hairHi}" stroke-width="2" stroke-linecap="round" opacity="0.5"/>
-          <path d="M38,76 C36,40 124,40 122,76 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>`;
-      } else if (dna.hairStyle === 'shaggy') {
-        backHair = `
-          <path d="M32,74 C24,96 28,124 40,134 L48,126 L56,136 L104,136 L112,126 L120,134 C132,124 136,96 128,74 C120,34 40,34 32,74 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>`;
-      } else if (dna.hairStyle === 'braids') {
-        backHair = `
-          <path d="M36,76 C34,38 126,38 124,76 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <g fill="${hairHex}" stroke="${stroke}" stroke-width="1.8">
-            <ellipse cx="38" cy="114" rx="7" ry="9"/><ellipse cx="37" cy="128" rx="6.5" ry="9"/><ellipse cx="36" cy="142" rx="6" ry="9"/><ellipse cx="35" cy="156" rx="5.2" ry="8"/>
-            <ellipse cx="122" cy="114" rx="7" ry="9"/><ellipse cx="123" cy="128" rx="6.5" ry="9"/><ellipse cx="124" cy="142" rx="6" ry="9"/><ellipse cx="125" cy="156" rx="5.2" ry="8"/>
-          </g>
-          <path d="M31,161 L39,161 M121,161 L129,161" stroke="${hairHi}" stroke-width="2.2" stroke-linecap="round"/>`;
-      }
-
-      // --- Face Shape (5 clearly distinct silhouettes) ---
-      let facePath = '';
-      let chinY = 144;
-      let earXLeft = 41, earXRight = 119;
-      if (dna.faceShape === 'oval') {
-        facePath = 'M42,84 C42,49 118,49 118,84 C118,121 101,144 80,144 C59,144 42,121 42,84 Z';
-      } else if (dna.faceShape === 'round') {
-        facePath = 'M36,91 C36,52 124,52 124,91 C124,127 107,142 80,142 C53,142 36,127 36,91 Z';
-        chinY = 142; earXLeft = 36; earXRight = 124;
-      } else if (dna.faceShape === 'square') {
-        facePath = 'M41,82 C41,50 119,50 119,82 L118,122 C118,136 105,143 80,143 C55,143 42,136 42,122 Z';
-        chinY = 143;
-      } else if (dna.faceShape === 'heart') {
-        facePath = 'M38,79 C38,49 122,49 122,79 C122,107 96,138 80,146 C64,138 38,107 38,79 Z';
-        chinY = 146; earXLeft = 39; earXRight = 121;
-      } else { // long
-        facePath = 'M46,84 C46,48 114,48 114,84 C114,124 100,150 80,150 C60,150 46,124 46,84 Z';
-        chinY = 150; earXLeft = 45; earXRight = 115;
-      }
-
-      // --- Eyes (5 distinct shapes with eyelids, iris ring, dual specular) ---
-      const renderEye = (cx, isRight) => {
-        const dir = isRight ? 1 : -1;
-        if (dna.eyeShape === 'almond') {
-          return `
-            <path d="M${cx - 10.5},89 Q${cx},81.5 ${cx + 10.5},89 Q${cx},94.5 ${cx - 10.5},89 Z" fill="#FCFBF9" stroke="${stroke}" stroke-width="1.5"/>
-            <circle cx="${cx}" cy="89" r="4.1" fill="${eyeHex}" stroke="${eyeRing}" stroke-width="0.9"/>
-            <circle cx="${cx}" cy="89" r="2.0" fill="#141110"/>
-            <circle cx="${cx + 1.4}" cy="87.4" r="1.1" fill="#FFF"/>
-            <circle cx="${cx - 1.3}" cy="90.3" r="0.55" fill="#FFF" opacity="0.7"/>
-            <path d="M${cx - 10.5},88.6 Q${cx},81 ${cx + 10.5},88.6" fill="none" stroke="${stroke}" stroke-width="2.1" stroke-linecap="round"/>
-            <path d="M${cx - 8.5},83.6 Q${cx},79.5 ${cx + 8.5},83.6" fill="none" stroke="${dna.skinShade}" stroke-width="1.2" stroke-linecap="round"/>`;
-        } else if (dna.eyeShape === 'round') {
-          return `
-            <circle cx="${cx}" cy="89" r="7.4" fill="#FCFBF9" stroke="${stroke}" stroke-width="1.5"/>
-            <circle cx="${cx}" cy="89" r="4.6" fill="${eyeHex}" stroke="${eyeRing}" stroke-width="1"/>
-            <circle cx="${cx}" cy="89" r="2.2" fill="#141110"/>
-            <circle cx="${cx + 1.6}" cy="87.1" r="1.3" fill="#FFF"/>
-            <circle cx="${cx - 1.5}" cy="90.6" r="0.6" fill="#FFF" opacity="0.7"/>
-            <path d="M${cx - 7.5},87.5 A7.6,7.6 0 0,1 ${cx + 7.5},87.5" fill="none" stroke="${stroke}" stroke-width="2.2" stroke-linecap="round"/>
-            <path d="M${cx - 6.5},80.8 Q${cx},78 ${cx + 6.5},80.8" fill="none" stroke="${dna.skinShade}" stroke-width="1.2" stroke-linecap="round"/>`;
-        } else if (dna.eyeShape === 'hooded') {
-          return `
-            <path d="M${cx - 10.5},90 Q${cx},85.5 ${cx + 10.5},90 Q${cx},94.2 ${cx - 10.5},90 Z" fill="#FCFBF9" stroke="${stroke}" stroke-width="1.5"/>
-            <circle cx="${cx}" cy="90.2" r="3.4" fill="${eyeHex}" stroke="${eyeRing}" stroke-width="0.9"/>
-            <circle cx="${cx}" cy="90.2" r="1.7" fill="#141110"/>
-            <circle cx="${cx + 1.1}" cy="89.1" r="0.9" fill="#FFF"/>
-            <path d="M${cx - 11},89.5 Q${cx},84.8 ${cx + 11},89.5" fill="none" stroke="${stroke}" stroke-width="2.2" stroke-linecap="round"/>
-            <path d="M${cx - 11.5},85.8 Q${cx},82.5 ${cx + 11.5},86.2" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round" opacity="0.8"/>`;
-        } else if (dna.eyeShape === 'upturned') {
-          return `
-            <path d="M${cx - 10.5},${90.5 + dir * 2.2} Q${cx},81.5 ${cx + 10.5},${87.5 - dir * 2.2} Q${cx},94.8 ${cx - 10.5},${90.5 + dir * 2.2} Z" fill="#FCFBF9" stroke="${stroke}" stroke-width="1.5"/>
-            <circle cx="${cx}" cy="88.8" r="4.0" fill="${eyeHex}" stroke="${eyeRing}" stroke-width="0.9"/>
-            <circle cx="${cx}" cy="88.8" r="1.9" fill="#141110"/>
-            <circle cx="${cx + 1.3}" cy="87.2" r="1.1" fill="#FFF"/>
-            <path d="M${cx - 10.5},${90.2 + dir * 2.2} Q${cx},81 ${cx + 11.5},${86.8 - dir * 2.5}" fill="none" stroke="${stroke}" stroke-width="2.3" stroke-linecap="round"/>`;
-        } else { // downturned
-          return `
-            <path d="M${cx - 10.5},${87.5 - dir * 2.0} Q${cx},82 ${cx + 10.5},${90.5 + dir * 2.0} Q${cx},95.2 ${cx - 10.5},${87.5 - dir * 2.0} Z" fill="#FCFBF9" stroke="${stroke}" stroke-width="1.5"/>
-            <circle cx="${cx}" cy="89.4" r="4.0" fill="${eyeHex}" stroke="${eyeRing}" stroke-width="0.9"/>
-            <circle cx="${cx}" cy="89.4" r="1.9" fill="#141110"/>
-            <circle cx="${cx + 1.3}" cy="87.8" r="1.1" fill="#FFF"/>
-            <path d="M${cx - 10.5},${87.3 - dir * 2.0} Q${cx},81.6 ${cx + 10.8},${90.4 + dir * 2.1}" fill="none" stroke="${stroke}" stroke-width="2.1" stroke-linecap="round"/>
-            <path d="M${cx - 8},${83 - dir * 1.4} Q${cx},80 ${cx + 8},${85 + dir * 1.4}" fill="none" stroke="${dna.skinShade}" stroke-width="1.2" stroke-linecap="round"/>`;
-        }
+      const k = TRAIT_INTENSITY[difficulty] ?? TRAIT_INTENSITY.medium;   // intensidad de rasgos según dificultad
+      const m = (v, neutral) => neutral + (v - neutral) * k;   // acerca un valor a la cara media
+      const f1 = (v) => (+v).toFixed(1);
+      // Mezcla de herencia: dna.mix[rasgo] = { other: variante del otro progenitor, w: peso del dominante }
+      const mixOf = (key) => (dna.mix && dna.mix[key]) || { other: dna[key], w: 1 };
+      const P = (table, key) => {
+        const a = table[dna[key]] || table._, mx = mixOf(key), b = table[mx.other] || a, out = {};
+        for (const p in table._) out[p] = m(a[p] * mx.w + b[p] * (1 - mx.w), table._[p]);
+        return out;
       };
-      const eyesSvg = renderEye(61, false) + renderEye(99, true);
+      const hairObj = HAIR_COLORS.find(h => h.id === dna.hairColor) || HAIR_COLORS[0];
+      const eyeObj = EYE_COLORS.find(e => e.id === dna.eyeColor) || EYE_COLORS[0];
+      const skin = dna.skinBase, shade = dna.skinShade;
+      const blush = dna.skinBlush || '#DF8B86', lip = dna.skinLip || '#B86A66';
+      const skinLine = blendHex(shade, '#1C110C', 0.45);     // contorno de piel
+      const [sr, sg, sb] = hexToRgb(skin);
+      const dk = (0.299 * sr + 0.587 * sg + 0.114 * sb) / 255 < 0.36;   // piel oscura: reforzar contraste
+      const ink = dk ? '#0B0604' : blendHex(shade, '#1A0F0B', 0.72);   // trazos de rasgos
+      const lw = dk ? 1.2 : 1;                                          // grosor extra de trazos en piel oscura
+      const hcm = mixOf('hairColor'), hcB = HAIR_COLORS.find(h => h.id === hcm.other) || hairObj;
+      const hair = blendHex(hcB.hex, hairObj.hex, hcm.w), hairHi = blendHex(hcB.highlight, hairObj.highlight, hcm.w);
+      const ecm = mixOf('eyeColor'), ecB = EYE_COLORS.find(e => e.id === ecm.other) || eyeObj;
+      const irisHex = blendHex(ecB.hex, eyeObj.hex, ecm.w), irisRing = blendHex(ecB.ring, eyeObj.ring, ecm.w);
+      const hairLine = blendHex(hair, '#0E0A08', 0.45);
+      const hairDark = blendHex(hair, '#0E0A08', 0.22);
+      const browCol = blendHex(hair, ink, dna.hairColor === 'blonde' || dna.hairColor === 'silver' ? 0.45 : 0.15);
+      const shirt = dna.shirtColor, shirtLine = blendHex(shirt, '#101010', 0.4);
 
-      // --- Eyebrows (5 high-contrast styles) ---
-      let browsSvg = '';
-      if (dna.eyebrows === 'thick') {
-        browsSvg = `
-          <path d="M49,76.5 Q61,72 72.5,76.5" fill="none" stroke="${hairHex}" stroke-width="5.0" stroke-linecap="round"/>
-          <path d="M87.5,76.5 Q99,72 111,76.5" fill="none" stroke="${hairHex}" stroke-width="5.0" stroke-linecap="round"/>`;
-      } else if (dna.eyebrows === 'arched') {
-        browsSvg = `
-          <path d="M49,79.5 Q59,68.5 72,76.5" fill="none" stroke="${hairHex}" stroke-width="2.5" stroke-linecap="round"/>
-          <path d="M88,76.5 Q101,68.5 111,79.5" fill="none" stroke="${hairHex}" stroke-width="2.5" stroke-linecap="round"/>`;
-      } else if (dna.eyebrows === 'straight') {
-        browsSvg = `
-          <path d="M49,76.5 L72.5,76.5" fill="none" stroke="${hairHex}" stroke-width="3.2" stroke-linecap="round"/>
-          <path d="M87.5,76.5 L111,76.5" fill="none" stroke="${hairHex}" stroke-width="3.2" stroke-linecap="round"/>`;
-      } else if (dna.eyebrows === 'angled') {
-        browsSvg = `
-          <path d="M49,78.5 L58,71.5 L72.5,76" fill="none" stroke="${hairHex}" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-          <path d="M87.5,76 L102,71.5 L111,78.5" fill="none" stroke="${hairHex}" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>`;
-      } else { // soft
-        browsSvg = `
-          <path d="M51,77.5 Q61,74 71,77" fill="none" stroke="${hairHex}" stroke-width="1.9" stroke-linecap="round"/>
-          <path d="M89,77 Q99,74 109,77.5" fill="none" stroke="${hairHex}" stroke-width="1.9" stroke-linecap="round"/>`;
-      }
+      const fm = mixOf('faceShape');
+      const F = faceLayout(dna.faceShape, k, fm.other, fm.w);
+      const { top, chinY, tW, cW, eyeY, noseY, mouthY, hairY } = F;
+      const ex = 17;                                  // separación de ojos
+      const L = 80 - ex, R = 80 + ex;
 
-      // --- Nose (5 styles with subtle shading + clear silhouette) ---
-      let noseSvg = '';
-      if (dna.nose === 'button') {
-        noseSvg = `
-          <ellipse cx="80" cy="107.2" rx="4.8" ry="2.2" fill="${dna.skinShade}" opacity="0.55"/>
-          <path d="M75.5,104.5 Q80,108.8 84.5,104.5" fill="none" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round"/>`;
-      } else if (dna.nose === 'straight') {
-        noseSvg = `
-          <path d="M80.5,89 L82.5,105.5 Q79,108.5 75.5,106.5 L78.5,105 Z" fill="${dna.skinShade}" opacity="0.45"/>
-          <path d="M80,89 L80,106.2 Q77,108.5 74.5,106.2" fill="none" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`;
-      } else if (dna.nose === 'wide') {
-        noseSvg = `
-          <path d="M71,105.5 Q80,111.5 89,105.5 Q84,103 80,104 Q76,103 71,105.5 Z" fill="${dna.skinShade}" opacity="0.48"/>
-          <path d="M71,104.5 Q75.5,109.5 80,108.2 Q84.5,109.5 89,104.5" fill="none" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round"/>
-          <circle cx="74.8" cy="105.5" r="1.35" fill="${stroke}"/>
-          <circle cx="85.2" cy="105.5" r="1.35" fill="${stroke}"/>`;
-      } else if (dna.nose === 'aquiline') {
-        noseSvg = `
-          <path d="M79,87.5 Q86,98.5 82.5,107.5 Q78,110 74.5,106.8 L79,104.5 Z" fill="${dna.skinShade}" opacity="0.45"/>
-          <path d="M78.5,87.5 Q85.5,98 81.5,107.5 Q77.5,110 74.5,106.5" fill="none" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round"/>`;
-      } else { // upturned
-        noseSvg = `
-          <path d="M75,105.5 Q80,101.5 85,105.5 Q80,109.5 75,105.5 Z" fill="${dna.skinShade}" opacity="0.42"/>
-          <path d="M79,91 Q77.5,99 83,103.5 Q80,107.5 75.5,105" fill="none" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`;
-      }
+      // ---------------------------------------------------------------- PELO
+      const st = dna.hairStyle;
+      const hp = (d, extra = '') => `<path d="${d}" fill="${hair}" stroke="${hairLine}" stroke-width="1.6" stroke-linejoin="round" ${extra}/>`;
+      const strand = (d, col = hairHi, w = 1.6, op = 0.7) => `<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" opacity="${op}"/>`;
 
-      // --- Mouth (5 expressive styles with natural lip tone) ---
-      let mouthSvg = '';
-      if (dna.mouth === 'smile') {
-        mouthSvg = `
-          <path d="M66.5,119.5 Q80,130.5 93.5,119.5 Q80,126.5 66.5,119.5 Z" fill="#FCFBF9" stroke="${stroke}" stroke-width="1.5" stroke-linejoin="round"/>
-          <path d="M66,119.5 Q80,131 94,119.5" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round"/>
-          <path d="M73,128.5 Q80,131.5 87,128.5" fill="none" stroke="${dna.skinShade}" stroke-width="1.5" stroke-linecap="round"/>`;
-      } else if (dna.mouth === 'full') {
-        mouthSvg = `
-          <path d="M67.5,121 Q74,116.2 80,118.6 Q86,116.2 92.5,121 Q80,131.2 67.5,121 Z" fill="${skinLip}" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"/>
-          <path d="M69,121 Q80,123.4 91,121" fill="none" stroke="${stroke}" stroke-width="1.2"/>
-          <path d="M75.5,125.4 Q80,126.8 84.5,125.4" fill="none" stroke="#FFF" stroke-width="1.2" stroke-linecap="round" opacity="0.45"/>`;
-      } else if (dna.mouth === 'thin') {
-        mouthSvg = `
-          <path d="M69,122 Q80,123.5 91,122 Q80,125 69,122 Z" fill="${skinLip}" opacity="0.75"/>
-          <path d="M68.5,122 Q80,123.6 91.5,122" fill="none" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round"/>`;
-      } else if (dna.mouth === 'wide') {
-        mouthSvg = `
-          <path d="M63,120.5 Q71,118.5 80,120 Q89,118.5 97,120.5 Q80,128.5 63,120.5 Z" fill="${skinLip}" stroke="${stroke}" stroke-width="1.5" stroke-linejoin="round"/>
-          <path d="M64.5,120.8 Q80,124.2 95.5,120.8" fill="none" stroke="${stroke}" stroke-width="1.3" stroke-linecap="round"/>`;
-      } else { // serene
-        mouthSvg = `
-          <path d="M70.5,121 Q75.5,118.8 80,120.2 Q84.5,118.8 89.5,121 Q80,126.5 70.5,121 Z" fill="${skinLip}" opacity="0.82"/>
-          <path d="M70.5,121 Q80,125.8 89.5,121" fill="none" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round"/>`;
-      }
+      // Cúpula genérica con volumen v y línea frontal personalizada (inner: de derecha a izquierda)
+      const sideY = eyeY - 3;
+      const wW = Math.max(cW, tW + 3);              // la cúpula siempre cubre la frente
+      const dome = (v, inner, wide = 4) => {
+        const cy = domeCtrlY(top - v, sideY);
+        return `M${80 - cW - wide},${sideY} C${80 - wW - wide - 5},${cy.toFixed(1)} ${80 + wW + wide + 5},${cy.toFixed(1)} ${80 + cW + wide},${sideY} ${inner} Z`;
+      };
+      // Línea de nacimiento estándar (sienes → centro → sienes) con patillas
+      const stdHairline = (hy, burn = 4) =>
+        `L${80 + cW - 1},${sideY + burn} L${80 + cW - 4},${sideY - 2} C${80 + tW - 4},${hy + 8} ${80 + 14},${hy} 80,${hy} C${80 - 14},${hy} ${80 - tW + 4},${hy + 8} ${80 - cW + 4},${sideY - 2} L${80 - cW + 1},${sideY + burn}`;
 
-      // --- Special Genetic Marks ---
-      let markSvg = '';
-      if (dna.mark === 'freckles') {
-        markSvg = `
-          <g fill="#7A482B" opacity="0.68">
-            <circle cx="53" cy="100" r="1.35"/><circle cx="59" cy="102.5" r="1.2"/><circle cx="56" cy="105.5" r="1.25"/><circle cx="64.5" cy="100.5" r="1.1"/>
-            <circle cx="76" cy="99.5" r="1.0"/><circle cx="84" cy="99.5" r="1.0"/>
-            <circle cx="107" cy="100" r="1.35"/><circle cx="101" cy="102.5" r="1.2"/><circle cx="104" cy="105.5" r="1.25"/><circle cx="95.5" cy="100.5" r="1.1"/>
+      let back = '', braidsLayer = '', front = '', shadowShape = '';
+
+      if (st === 'buzz') {
+        const d = dome(1.5, stdHairline(hairY + 2, 0), 1.5);
+        front = `<path d="${d}" fill="${hair}" opacity="0.62"/>
+          <path d="${d}" fill="url(#stub-${uid})"/>
+          <path d="${d}" fill="none" stroke="${hairDark}" stroke-width="0.9" opacity="0.45"/>`;
+      } else if (st === 'shortCrop') {
+        const hy = hairY + 1;
+        const inner = `L${80 + cW - 1},${sideY + 3} L${80 + cW - 4},${sideY - 3} C${80 + tW - 4},${hy + 6} ${80 + 22},${hy + 1} ${80 + 16},${hy + 4} L${80 + 10},${hy - 1} L${80 + 4},${hy + 5} L${80 - 3},${hy} L${80 - 10},${hy + 5} L${80 - 17},${hy} C${80 - 24},${hy + 2} ${80 - tW + 4},${hy + 6} ${80 - cW + 4},${sideY - 3} L${80 - cW + 1},${sideY + 3}`;
+        front = hp(dome(8, inner)) +
+          strand(`M${80 - 18},${top - 2} Q80,${top - 7} ${80 + 16},${top - 3}`) +
+          strand(`M${80 - 26},${top + 6} Q${80 - 20},${top + 1} ${80 - 12},${top}`, hairDark, 1.4, 0.8);
+        shadowShape = dome(8, inner);
+      } else if (st === 'sidePart') {
+        const px = 80 - 15, hy = hairY;
+        const inner = `L${80 + cW - 1},${sideY + 4} L${80 + cW - 3},${sideY - 4} C${80 + cW - 6},${hy + 18} ${80 + 14},${hy + 18} ${80 - 2},${hy + 8} C${80 - 10},${hy + 3} ${px - 2},${hy + 2} ${px - 4},${hy + 3} C${80 - tW + 2},${hy + 6} ${80 - cW + 3},${hy + 14} ${80 - cW + 3},${sideY - 3} L${80 - cW + 1},${sideY + 4}`;
+        front = hp(dome(11, inner)) +
+          `<path d="M${px},${top - 9} C${px + 2},${top + 2} ${px - 1},${hy - 4} ${px - 4},${hy + 3}" fill="none" stroke="${hairLine}" stroke-width="1.4" opacity="0.9"/>` +
+          strand(`M${px + 6},${top - 6} C${80 + 14},${top - 6} ${80 + 28},${top + 6} ${80 + cW - 3},${hy + 14}`) +
+          strand(`M${px + 8},${top + 2} C${80 + 10},${top + 4} ${80 + 22},${hy + 6} ${80 + 26},${hy + 14}`, hairDark, 1.4, 0.8);
+        shadowShape = dome(11, inner);
+      } else if (st === 'shaggy') {
+        const hy = hairY + 14;
+        back = `<path d="M${80 - cW - 8},${eyeY - 10} C${80 - cW - 12},${eyeY + 14} ${80 - cW - 6},${eyeY + 26} ${80 - cW + 2},${eyeY + 30} L${80 + cW - 2},${eyeY + 30} C${80 + cW + 6},${eyeY + 26} ${80 + cW + 12},${eyeY + 14} ${80 + cW + 8},${eyeY - 10} Z" fill="${hairDark}" stroke="${hairLine}" stroke-width="1.6"/>`;
+        const inner = `L${80 + cW + 4},${eyeY + 16} L${80 + cW - 2},${eyeY + 6} L${80 + cW - 5},${eyeY + 12} L${80 + cW - 6},${hy - 2} L${80 + 22},${hy - 6} L${80 + 17},${hy + 3} L${80 + 11},${hy - 5} L${80 + 5},${hy + 4} L${80 - 2},${hy - 4} L${80 - 8},${hy + 5} L${80 - 14},${hy - 5} L${80 - 20},${hy + 2} L${80 - 25},${hy - 6} L${80 - cW + 6},${hy - 2} L${80 - cW + 5},${eyeY + 12} L${80 - cW + 2},${eyeY + 6} L${80 - cW - 4},${eyeY + 16}`;
+        front = hp(dome(12, inner, 6)) +
+          strand(`M${80 - 20},${top + 1} L${80 - 12},${hy - 8}`) +
+          strand(`M${80 + 4},${top - 3} L${80 + 8},${hy - 6}`) +
+          strand(`M${80 + 22},${top + 4} L${80 + 26},${hy - 6}`, hairDark, 1.4, 0.8);
+        shadowShape = dome(12, inner, 6);
+      } else if (st === 'curlyShort' || st === 'curlyAfro') {
+        const afro = st === 'curlyAfro';
+        if (afro) {
+          const cx = 80, cy = top + 22, rx = cW + 22, ry = 44;
+          let blobs = '';
+          for (let i = 0; i <= 14; i++) {
+            const a = Math.PI * (0.92 + i * (1.16 / 14));
+            blobs += `<circle cx="${(cx + rx * Math.cos(a)).toFixed(1)}" cy="${(cy + ry * Math.sin(a)).toFixed(1)}" r="13"/>`;
+          }
+          back = `<g fill="${hair}" stroke="${hairLine}" stroke-width="1.6">${blobs}</g>
+            <ellipse cx="${cx}" cy="${cy + 4}" rx="${rx}" ry="${ry + 2}" fill="${hair}"/>
+            <g fill="none" stroke="${hairHi}" stroke-width="1.5" stroke-linecap="round" opacity="0.55">
+              <path d="M${cx - 30},${cy - 30} q4,-5 8,0"/><path d="M${cx + 8},${cy - 40} q4,-5 8,0"/><path d="M${cx + 30},${cy - 22} q4,-5 8,0"/><path d="M${cx - 40},${cy - 4} q4,-5 8,0"/>
+            </g>`;
+        }
+        const v = afro ? 4 : 10;
+        const cy = domeCtrlY(top - v, sideY);
+        let caps = '', bumps = '';
+        // bultos a lo largo de la cúpula
+        for (let i = 0; i <= 10; i++) {
+          const t = 0.04 + i * 0.092, u = 1 - t;
+          const x0 = 80 - cW - 4, x1 = 80 - cW - 7, x2 = 80 + cW + 7, x3 = 80 + cW + 4;
+          const x = u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3;
+          const y = u * u * u * sideY + 3 * u * u * t * cy + 3 * u * t * t * cy + t * t * t * sideY;
+          if (!afro) caps += `<circle cx="${x.toFixed(1)}" cy="${(y + 1).toFixed(1)}" r="8"/>`;
+        }
+        // rizos en la línea del pelo
+        const hy = hairY + 3;
+        for (let i = 0; i <= 6; i++) {
+          const x = 80 - tW + 5 + i * ((2 * tW - 10) / 6);
+          const y = hy + Math.abs(i - 3) * 2.4;
+          bumps += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6"/>`;
+        }
+        const capD = dome(v, `L${80 + cW - 2},${sideY + 2} L${80 + cW - 5},${sideY - 4} C${80 + tW},${hy} ${80 - tW},${hy} ${80 - cW + 5},${sideY - 4} L${80 - cW + 2},${sideY + 2}`);
+        front = `<g fill="${hair}" stroke="${hairLine}" stroke-width="1.6">${caps}${bumps}</g>
+          <path d="${capD}" fill="${hair}"/>
+          <g fill="${hair}">${bumps.replace(/r="6"/g, 'r="4.6"')}</g>
+          <g fill="none" stroke="${hairHi}" stroke-width="1.4" stroke-linecap="round" opacity="0.6">
+            <path d="M${80 - 16},${top + 2} q3,-4 6,0"/><path d="M${80 + 6},${top - 2} q3,-4 6,0"/><path d="M${80 - 4},${hy - 8} q3,-4 6,0"/><path d="M${80 + 20},${hy - 6} q3,-4 6,0"/>
           </g>`;
-      } else if (dna.mark === 'beautyMark') {
-        markSvg = `<circle cx="102" cy="108.5" r="2.3" fill="#261A16"/>`;
-      } else if (dna.mark === 'moleLip') {
-        markSvg = `<circle cx="90.5" cy="115.2" r="2.0" fill="#261A16"/>`;
-      } else if (dna.mark === 'dimples') {
-        markSvg = `
-          <path d="M60.5,117 Q58,121.5 61.5,125.5" fill="none" stroke="${dna.skinShade}" stroke-width="2.2" stroke-linecap="round"/>
-          <path d="M99.5,117 Q102,121.5 98.5,125.5" fill="none" stroke="${dna.skinShade}" stroke-width="2.2" stroke-linecap="round"/>`;
-      } else if (dna.mark === 'cleftChin') {
-        markSvg = `<path d="M80,${chinY - 10} L80,${chinY - 3.5}" fill="none" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round" opacity="0.65"/>`;
-      } else if (dna.mark === 'rosyCheeks') {
-        markSvg = `
-          <ellipse cx="53" cy="105" rx="9" ry="5" fill="${skinBlush}" opacity="0.48"/>
-          <ellipse cx="107" cy="105" rx="9" ry="5" fill="${skinBlush}" opacity="0.48"/>`;
+        shadowShape = capD;
+      } else if (st === 'bob') {
+        const bottom = mouthY + 4;
+        back = `<path d="M${80 - cW - 9},${eyeY - 20} C${80 - cW - 12},${eyeY + 8} ${80 - cW - 12},${bottom - 6} ${80 - cW - 6},${bottom} L${80 + cW + 6},${bottom} C${80 + cW + 12},${bottom - 6} ${80 + cW + 12},${eyeY + 8} ${80 + cW + 9},${eyeY - 20} Z" fill="${hairDark}" stroke="${hairLine}" stroke-width="1.6"/>`;
+        const fringe = eyeY - 15;
+        const inner = `L${80 + cW + 8},${bottom - 2} C${80 + cW + 4},${bottom + 2} ${80 + cW - 3},${bottom} ${80 + cW - 4},${bottom - 4} L${80 + cW - 4},${fringe + 4} L${80 + tW - 6},${fringe} L${80 - tW + 6},${fringe} L${80 - cW + 4},${fringe + 4} L${80 - cW + 4},${bottom - 4} C${80 - cW + 3},${bottom} ${80 - cW - 4},${bottom + 2} ${80 - cW - 8},${bottom - 2}`;
+        const cy = domeCtrlY(top - 10, eyeY - 6);
+        const d = `M${80 - cW - 8},${eyeY - 6} C${80 - cW - 10},${cy.toFixed(1)} ${80 + cW + 10},${cy.toFixed(1)} ${80 + cW + 8},${eyeY - 6} ${inner} Z`;
+        front = hp(d) +
+          strand(`M${80 - 22},${fringe - 1} L${80 - 20},${top + 4}`, hairDark, 1.3, 0.8) +
+          strand(`M${80 - 6},${fringe - 1} L${80 - 5},${top - 2}`, hairDark, 1.3, 0.8) +
+          strand(`M${80 + 10},${fringe - 1} L${80 + 9},${top - 1}`, hairDark, 1.3, 0.8) +
+          strand(`M${80 - 14},${top} Q80,${top - 7} ${80 + 18},${top}`);
+        shadowShape = d;
+      } else if (st === 'longWavy') {
+        const w = cW + 14;
+        back = `<path d="M${80 - cW - 8},${eyeY - 22} C${80 - w - 6},${eyeY + 20} ${80 - w + 4},${eyeY + 40} ${80 - w - 4},${eyeY + 58} C${80 - w - 8},${eyeY + 70} ${80 - w},${eyeY + 80} ${80 - w + 6},${eyeY + 84} L${80 + w - 6},${eyeY + 84} C${80 + w},${eyeY + 80} ${80 + w + 8},${eyeY + 70} ${80 + w + 4},${eyeY + 58} C${80 + w - 4},${eyeY + 40} ${80 + w + 6},${eyeY + 20} ${80 + cW + 8},${eyeY - 22} Z" fill="${hairDark}" stroke="${hairLine}" stroke-width="1.6"/>`;
+        const hy = hairY;
+        // cortinas con raya al medio
+        const cy = domeCtrlY(top - 9, eyeY - 10);
+        const d = `M${80 - cW - 8},${eyeY - 10} C${80 - cW - 10},${cy.toFixed(1)} ${80 + cW + 10},${cy.toFixed(1)} ${80 + cW + 8},${eyeY - 10} ` +
+          `C${80 + cW + 12},${eyeY + 10} ${80 + cW + 10},${eyeY + 36} ${80 + cW + 2},${eyeY + 46} C${80 + cW + 6},${eyeY + 30} ${80 + cW - 2},${eyeY + 20} ${80 + cW - 2},${eyeY + 4} C${80 + tW},${hy + 8} ${80 + 14},${hy - 1} 80,${hy - 2} ` +
+          `C${80 - 14},${hy - 1} ${80 - tW},${hy + 8} ${80 - cW + 2},${eyeY + 4} C${80 - cW + 2},${eyeY + 20} ${80 - cW - 6},${eyeY + 30} ${80 - cW - 2},${eyeY + 46} C${80 - cW - 10},${eyeY + 36} ${80 - cW - 12},${eyeY + 10} ${80 - cW - 8},${eyeY - 10} Z`;
+        front = hp(d) +
+          `<path d="M80,${top - 8} L80,${hy - 2}" stroke="${hairLine}" stroke-width="1.3"/>` +
+          strand(`M${80 + 8},${top - 4} C${80 + 26},${top} ${80 + cW + 4},${eyeY - 4} ${80 + cW + 4},${eyeY + 22}`) +
+          strand(`M${80 - 8},${top - 4} C${80 - 26},${top} ${80 - cW - 4},${eyeY - 4} ${80 - cW - 4},${eyeY + 22}`, hairDark, 1.4, 0.8);
+        shadowShape = d;
+      } else if (st === 'bun') {
+        const by = top - 12;
+        back = `<circle cx="80" cy="${by}" r="15" fill="${hair}" stroke="${hairLine}" stroke-width="1.6"/>
+          ${strand(`M70,${by - 4} q10,-9 20,0`)}${strand(`M71,${by + 4} q9,6 18,0`, hairDark, 1.4, 0.8)}`;
+        const d = dome(3, stdHairline(hairY + 2, 1), 2);
+        front = `<rect x="70" y="${top - 2}" width="20" height="5" rx="2.5" fill="${blendHex(shirt, '#ffffff', 0.15)}" stroke="${shirtLine}" stroke-width="1.2"/>` + hp(d) +
+          strand(`M${80 - 22},${hairY + 4} C${80 - 18},${top + 4} ${80 - 8},${top} 78,${top + 1}`, hairDark, 1.3, 0.9) +
+          strand(`M${80 + 22},${hairY + 4} C${80 + 18},${top + 4} ${80 + 8},${top} 82,${top + 1}`, hairDark, 1.3, 0.9) +
+          strand(`M${80 - 10},${top + 2} Q80,${top - 2} ${80 + 10},${top + 2}`);
+        // la goma del moño va encima de la cúpula para que se vea unido
+        front += `<rect x="71" y="${top - 6}" width="18" height="5" rx="2.5" fill="${blendHex(shirt, '#ffffff', 0.2)}" stroke="${shirtLine}" stroke-width="1.2"/>`;
+        shadowShape = d;
+      } else if (st === 'braids') {
+        const d = dome(3, `L${80 + cW - 1},${sideY + 4} L${80 + cW - 4},${sideY - 2} C${80 + tW - 4},${hairY + 8} ${80 + 10},${hairY + 2} 80,${hairY + 4} C${80 - 10},${hairY + 2} ${80 - tW + 4},${hairY + 8} ${80 - cW + 4},${sideY - 2} L${80 - cW + 1},${sideY + 4}`, 2);
+        const braid = (x) => {
+          let s = '';
+          for (let i = 0; i < 6; i++) {
+            const y = eyeY + 6 + i * 11;
+            s += `<ellipse cx="${x}" cy="${y}" rx="${6.5 - i * 0.35}" ry="7" fill="${hair}" stroke="${hairLine}" stroke-width="1.4"/>
+                  <path d="M${x - 4},${y - 2} Q${x},${y + 3} ${x + 4},${y - 2}" fill="none" stroke="${hairDark}" stroke-width="1.1"/>`;
+          }
+          const yEnd = eyeY + 6 + 6 * 11 - 4;
+          s += `<rect x="${x - 4}" y="${yEnd - 3}" width="8" height="4" rx="2" fill="${blendHex(shirt, '#ffffff', 0.2)}" stroke="${shirtLine}" stroke-width="1"/>
+                <path d="M${x - 4},${yEnd + 1} L${x},${yEnd + 9} L${x + 4},${yEnd + 1} Z" fill="${hair}" stroke="${hairLine}" stroke-width="1.2"/>`;
+          return s;
+        };
+        braidsLayer = braid(80 - cW - 3) + braid(80 + cW + 3);
+        front = hp(d) + `<path d="M80,${top - 3} L80,${hairY + 4}" stroke="${hairLine}" stroke-width="1.3"/>` +
+          strand(`M${80 - 4},${top} C${80 - 18},${top + 2} ${80 - cW},${hairY + 8} ${80 - cW},${sideY}`) +
+          strand(`M${80 + 4},${top} C${80 + 18},${top + 2} ${80 + cW},${hairY + 8} ${80 + cW},${sideY}`, hairDark, 1.3, 0.8);
+        shadowShape = d;
       }
 
-      // --- Front Hair Layer (10 distinct hairstyles with highlights) ---
-      let frontHair = '';
-      if (dna.hairStyle === 'shortCrop') {
-        frontHair = `
-          <path d="M40,78 C38,42 122,42 120,78 C112,62 96,55 80,58 C64,55 48,62 40,78 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M58,50 Q80,44 102,50" fill="none" stroke="${hairHi}" stroke-width="2.2" stroke-linecap="round" opacity="0.45"/>`;
-      } else if (dna.hairStyle === 'buzz') {
-        frontHair = `
-          <path d="M43,72 C44,48 116,48 117,72 C108,60 52,60 43,72 Z" fill="${hairHex}" opacity="0.9"/>
-          <path d="M56,56 Q80,51 104,56" fill="none" stroke="${hairHi}" stroke-width="1.8" stroke-linecap="round" opacity="0.35"/>`;
-      } else if (dna.hairStyle === 'sidePart') {
-        frontHair = `
-          <path d="M39,80 C38,40 122,40 121,80 C114,62 100,58 63,53 C52,62 44,68 39,80 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M62,48 Q86,44 108,55" fill="none" stroke="${hairHi}" stroke-width="2.2" stroke-linecap="round" opacity="0.48"/>`;
-      } else if (dna.hairStyle === 'bob') {
-        frontHair = `
-          <path d="M37,77 C39,40 121,40 123,77 C112,64 101,57 80,62 C59,57 48,64 37,77 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M54,51 Q80,45 106,51" fill="none" stroke="${hairHi}" stroke-width="2" stroke-linecap="round" opacity="0.45"/>`;
-      } else if (dna.hairStyle === 'longWavy') {
-        frontHair = `
-          <path d="M37,79 C39,40 121,40 123,79 C110,58 92,54 80,64 C68,54 50,58 37,79 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M52,52 Q70,46 80,55 Q90,46 108,52" fill="none" stroke="${hairHi}" stroke-width="2" stroke-linecap="round" opacity="0.45"/>`;
-      } else if (dna.hairStyle === 'curlyAfro') {
-        frontHair = `
-          <g fill="${hairHex}">
-            <circle cx="56" cy="54" r="12"/>
-            <circle cx="72" cy="50" r="13"/>
-            <circle cx="90" cy="50" r="13"/>
-            <circle cx="105" cy="55" r="11"/>
+      // ---------------------------------------------------------------- OJOS
+      // Cada variante es un vector de medidas; el hijo mezcla las de sus dos progenitores.
+      const E = P(EYE_PARAMS, 'eyeShape');
+      const eye = (cx, dir) => {
+        const e = E;
+        const inX = cx - dir * e.w, outX = cx + dir * e.w;
+        const iy = eyeY + e.inY, oy = eyeY + e.outY;
+        const upper = `M${f1(inX)},${f1(iy)} C${f1(inX + dir * 3)},${f1(eyeY + e.up)} ${f1(outX - dir * 3)},${f1(eyeY + e.up)} ${f1(outX)},${f1(oy)}`;
+        const white = `${upper} C${f1(outX - dir * 3)},${f1(eyeY + e.lo)} ${f1(inX + dir * 3)},${f1(eyeY + e.lo)} ${f1(inX)},${f1(iy)} Z`;
+        const id = `eye-${uid}-${dir > 0 ? 'r' : 'l'}`;
+        const irisY = eyeY + 0.3 + e.lid * 0.7;
+        let s = `<clipPath id="${id}"><path d="${white}"/></clipPath>
+          <path d="${white}" fill="#FBF7F1"/>
+          <g clip-path="url(#${id})">
+            <circle cx="${cx}" cy="${f1(irisY)}" r="5" fill="${irisHex}" stroke="${irisRing}" stroke-width="1.1"/>
+            <circle cx="${cx}" cy="${f1(irisY)}" r="2.3" fill="#120B08"/>
+            <circle cx="${cx + 1.6}" cy="${f1(irisY - 1.7)}" r="1.25" fill="#FFFFFF"/>
+            <path d="${upper} L${f1(outX)},${eyeY - 14} L${f1(inX)},${eyeY - 14} Z" fill="${ink}" opacity="0.18" transform="translate(0,2.2)"/>
           </g>
-          <path d="M66,46 Q74,42 82,46 M86,46 Q94,42 100,48" fill="none" stroke="${hairHi}" stroke-width="1.8" stroke-linecap="round" opacity="0.4"/>`;
-      } else if (dna.hairStyle === 'bun') {
-        frontHair = `
-          <path d="M40,76 C43,46 117,46 120,76 C108,59 52,59 40,76 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M58,52 Q80,47 102,52" fill="none" stroke="${hairHi}" stroke-width="2" stroke-linecap="round" opacity="0.45"/>`;
-      } else if (dna.hairStyle === 'shaggy') {
-        frontHair = `
-          <path d="M36,80 C38,40 122,40 124,80 L110,63 L98,73 L86,59 L72,72 L58,60 L48,73 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>
-          <path d="M56,49 Q80,43 104,49" fill="none" stroke="${hairHi}" stroke-width="2" stroke-linecap="round" opacity="0.42"/>`;
-      } else if (dna.hairStyle === 'braids') {
-        frontHair = `
-          <path d="M38,77 C40,42 120,42 122,77 C110,60 92,55 80,62 C68,55 50,60 38,77 Z" fill="${hairHex}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M80,44 L80,61" stroke="${dna.skinBase}" stroke-width="1.3" opacity="0.65"/>`;
-      } else if (dna.hairStyle === 'curlyShort') {
-        frontHair = `
-          <g fill="${hairHex}" stroke="${stroke}" stroke-width="1.8">
-            <circle cx="48" cy="60" r="11"/>
-            <circle cx="62" cy="49" r="13"/>
-            <circle cx="80" cy="45" r="14"/>
-            <circle cx="98" cy="49" r="13"/>
-            <circle cx="112" cy="60" r="11"/>
-          </g>
-          <g fill="${hairHex}">
-            <circle cx="56" cy="58" r="10"/><circle cx="72" cy="54" r="11"/><circle cx="88" cy="54" r="11"/><circle cx="104" cy="58" r="10"/>
-          </g>
-          <path d="M68,42 Q80,36 92,42" fill="none" stroke="${hairHi}" stroke-width="2" stroke-linecap="round" opacity="0.45"/>`;
+          <path d="${upper}" fill="none" stroke="${ink}" stroke-width="${(2.2 * lw).toFixed(2)}" stroke-linecap="round"/>
+          <path d="M${f1(outX - dir * 3)},${f1(eyeY + e.lo - 0.8)} Q${cx},${f1(eyeY + e.lo + 1.2)} ${f1(inX + dir * 2)},${f1(iy + 1.6)}" fill="none" stroke="${skinLine}" stroke-width="0.9" opacity="0.6"/>
+          <path d="M${f1(outX - dir * 1)},${f1(oy - 0.3)} l${dir * 3},${f1(e.flick)}" stroke="${ink}" stroke-width="1.8" stroke-linecap="round"/>`;
+        if (e.lid > 0.05) {
+          s += `<path d="M${f1(inX - dir * 1)},${f1(iy - 1)} C${f1(inX + dir * 2)},${eyeY - 10} ${f1(outX - dir * 1)},${eyeY - 10} ${f1(outX + dir * 1.5)},${f1(oy + 0.5)} C${f1(outX - dir * 3)},${eyeY - 4.5} ${f1(inX + dir * 3)},${eyeY - 4.5} ${f1(inX - dir * 1)},${f1(iy - 1)} Z" fill="${blendHex(shade, skinLine, 0.25)}" opacity="${e.lid.toFixed(2)}"/>`;
+        }
+        s += `<path d="M${f1(inX + dir * 2)},${f1(eyeY + e.up + 0.5 - e.lid * 2)} Q${cx},${f1(eyeY + e.up - 3.5 - e.lid * 2)} ${f1(outX - dir * 1)},${f1(oy - 3.5)}" fill="none" stroke="${skinLine}" stroke-width="0.9" opacity="${(0.45 + e.lid * 0.4).toFixed(2)}"/>`;
+        return s;
+      };
+      const eyesSvg = eye(L, -1) + eye(R, 1);
+
+      // ---------------------------------------------------------------- CEJAS
+      const B = P(BROW_PARAMS, 'eyebrows');
+      const by = eyeY - 13;
+      const brow = (cx, dir) => {
+        const i = [cx - dir * 9, by + 2 + B.inner], o = [cx + dir * 10, by + 1];
+        const peak = [cx + dir * 3, by + 1.5 - B.arch];
+        const curveC = [cx + dir * 1, by + 1.5 - B.arch * 1.33];
+        const c = [curveC[0] + (peak[0] - curveC[0]) * B.sharp, curveC[1] + (peak[1] - curveC[1]) * B.sharp];
+        return `<path d="M${f1(i[0])},${f1(i[1])} C${f1(c[0])},${f1(c[1])} ${f1(c[0])},${f1(c[1])} ${f1(o[0])},${f1(o[1])}" fill="none" stroke="${browCol}" stroke-width="${f1(B.th)}" stroke-linecap="round" stroke-linejoin="round" opacity="${B.op.toFixed(2)}"/>`;
+      };
+      const browsSvg = brow(L, -1) + brow(R, 1);
+
+      // ---------------------------------------------------------------- NARIZ
+      const N = P(NOSE_PARAMS, 'nose');
+      const ny = noseY - N.up * 0.6;
+      const w = N.width;
+      const nl = (sw, op) => `stroke="${ink}" stroke-width="${(sw * lw).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="${op.toFixed(2)}"`;
+      const tipX = 80 + N.bump * 0.85;
+      const noseSvg =
+        // sombra de base y bola de la punta
+        `<ellipse cx="80" cy="${f1(ny - 3)}" rx="${f1(w + 1.5)}" ry="5.5" fill="${shade}" opacity="${(0.18 + (w - 5) * 0.03).toFixed(2)}"/>
+         <circle cx="${f1(tipX)}" cy="${f1(ny - 3)}" r="${f1(3.2 + N.ball * 2.4)}" fill="${shade}" opacity="${(0.15 + N.ball * 0.3).toFixed(2)}"/>
+         <circle cx="${f1(tipX + 1.5)}" cy="${f1(ny - 5)}" r="1.3" fill="#ffffff" opacity="${(0.1 + N.ball * 0.25 + (dk ? 0.2 : 0)).toFixed(2)}"/>` +
+        // tabique (y caballete si es aguileña)
+        `<path d="M${f1(77.5 + N.bump * 0.2)},${eyeY + 3} C${f1(77.5 + N.bump * 0.66)},${eyeY + 8} ${f1(78 + N.bump * 1.05)},${f1(ny - 12)} ${f1(77 + N.bump)},${f1(ny - 3)}" ${nl(1.5, N.bridge)}/>` +
+        // punta caída (aguileña)
+        (N.hook > 0.3 ? `<path d="M${f1(77 + N.bump)},${f1(ny - 3)} C${f1(77 + N.bump)},${f1(ny + N.hook)} ${f1(80 + N.bump * 0.3)},${f1(ny + N.hook + 1)} 79,${f1(ny + 1.5)}" ${nl(1.6, Math.min(1, N.hook / 2.5))}/>` : '') +
+        // aletas + base
+        `<path d="M${f1(80 - w + 1.5)},${f1(ny - 5)} C${f1(80 - w - 2)},${f1(ny - 2)} ${f1(80 - w)},${f1(ny + 2)} ${f1(80 - w + 3.5)},${f1(ny + 1.5)} Q76,${f1(ny + 3)} 80,${f1(ny + 2 - N.up * 0.3)} Q84,${f1(ny + 3)} ${f1(80 + w - 3.5)},${f1(ny + 1.5)} C${f1(80 + w)},${f1(ny + 2)} ${f1(80 + w + 2)},${f1(ny - 2)} ${f1(80 + w - 1.5)},${f1(ny - 5)}" ${nl(1.7, 0.55 + Math.min(0.45, (w - 5) * 0.08))}/>` +
+        // orificios (más visibles cuanto más respingona)
+        `<ellipse cx="${f1(80 - w * 0.48)}" cy="${f1(ny - 0.4)}" rx="${f1(1.5 + w * 0.08)}" ry="${f1(1 + N.up * 0.2)}" fill="${ink}" opacity="${(0.2 + N.nostril * 0.6).toFixed(2)}"/>
+         <ellipse cx="${f1(80 + w * 0.48)}" cy="${f1(ny - 0.4)}" rx="${f1(1.5 + w * 0.08)}" ry="${f1(1 + N.up * 0.2)}" fill="${ink}" opacity="${(0.2 + N.nostril * 0.6).toFixed(2)}"/>`;
+
+      // ---------------------------------------------------------------- BOCA
+      const M = P(MOUTH_PARAMS, 'mouth');
+      const my = mouthY;
+      const lipLo = blendHex(lip, '#FFFFFF', 0.12), lipHi = blendHex(lip, '#FFFFFF', 0.35);
+      const lipLine = blendHex(lip, '#1A0F0B', dk ? 0.75 : 0.5);
+      const lx = 80 - M.hw, rx = 80 + M.hw, cy = my - M.curve, midY = my + M.curve * 0.7;
+      const upperLip = `M${f1(lx)},${f1(cy)} Q${f1(80 - M.hw * 0.45)},${f1(my - M.up * 1.25 - M.curve * 0.3)} 80,${f1(my - M.up * 0.75)} Q${f1(80 + M.hw * 0.45)},${f1(my - M.up * 1.25 - M.curve * 0.3)} ${f1(rx)},${f1(cy)} Q80,${f1(midY)} ${f1(lx)},${f1(cy)} Z`;
+      const lowTop = midY + M.open;
+      const lowerLip = `M${f1(lx)},${f1(cy)} Q80,${f1(lowTop)} ${f1(rx)},${f1(cy)} Q80,${f1(lowTop + M.lo * 2)} ${f1(lx)},${f1(cy)} Z`;
+      let mouthSvg = `<path d="${lowerLip}" fill="${lipLo}"/>`;
+      if (M.open > 0.6) {
+        mouthSvg += `<path d="M${f1(lx)},${f1(cy)} Q80,${f1(midY)} ${f1(rx)},${f1(cy)} Q80,${f1(lowTop)} ${f1(lx)},${f1(cy)} Z" fill="#5A2622"/>
+          <path d="M${f1(lx + 2)},${f1(cy + 0.5)} Q80,${f1(midY)} ${f1(rx - 2)},${f1(cy + 0.5)} Q80,${f1(midY + M.open * 0.5)} ${f1(lx + 2)},${f1(cy + 0.5)} Z" fill="#FFFDF8"/>`;
       }
+      mouthSvg += `<path d="${upperLip}" fill="${lip}"/>
+        <path d="M${f1(lx)},${f1(cy)} Q80,${f1(midY)} ${f1(rx)},${f1(cy)}" fill="none" stroke="${lipLine}" stroke-width="1.6" stroke-linecap="round"/>
+        <ellipse cx="80" cy="${f1(lowTop + M.lo * 0.6)}" rx="${f1(M.hw * 0.35)}" ry="${f1(Math.max(0.5, M.lo * 0.25))}" fill="${lipHi}" opacity="${dk ? 0.85 : 0.5}"/>`;
+      if (M.curve > 1.6) {
+        const op = Math.min(1, (M.curve - 1.6) / 1.6);
+        mouthSvg += `<path d="M${f1(lx - 1.5)},${f1(cy - 1.5)} q1,1.5 2,2.2 M${f1(rx + 1.5)},${f1(cy - 1.5)} q-1,1.5 -2,2.2" fill="none" stroke="${lipLine}" stroke-width="1.2" stroke-linecap="round" opacity="${op.toFixed(2)}"/>`;
+      }
+
+      // ---------------------------------------------------------------- MARCAS
+      let markSvg = '';
+      const markCol = blendHex(shade, '#2A140C', 0.35);
+      switch (dna.mark) {
+        case 'freckles': {
+          const dots = [[-24, 8], [-19, 12], [-27, 14], [-21, 4], [-15, 9], [-30, 9], [-8, 4], [8, 4], [24, 8], [19, 12], [27, 14], [21, 4], [15, 9], [30, 9], [-3, 7], [3, 8]];
+          markSvg = dots.map(([x, y]) => `<circle cx="${80 + x}" cy="${eyeY + y + 4}" r="1.1" fill="${markCol}" opacity="${m(0.8, 0.5).toFixed(2)}"/>`).join('');
+          break;
+        }
+        case 'beautyMark':
+          markSvg = `<circle cx="${80 + 25}" cy="${eyeY + 17}" r="2.4" fill="#2A1712"/>`;
+          break;
+        case 'dimples':
+          markSvg = `<path d="M${80 - 18},${my - 2} q-2,3 0,6 M${80 + 18},${my - 2} q2,3 0,6" fill="none" stroke="${skinLine}" stroke-width="1.7" stroke-linecap="round"/>`;
+          break;
+        case 'cleftChin':
+          markSvg = `<path d="M80,${chinY - 10} Q78.6,${chinY - 6} 80,${chinY - 2}" fill="none" stroke="${skinLine}" stroke-width="1.7" stroke-linecap="round"/>
+            <ellipse cx="80" cy="${chinY - 6}" rx="5" ry="4" fill="${shade}" opacity="0.35"/>`;
+          break;
+        case 'rosyCheeks':
+          markSvg = `<ellipse cx="${80 - 24}" cy="${eyeY + 16}" rx="9" ry="6" fill="${blush}" opacity="${m(0.6, 0.38).toFixed(2)}"/>
+            <ellipse cx="${80 + 24}" cy="${eyeY + 16}" rx="9" ry="6" fill="${blush}" opacity="${m(0.6, 0.38).toFixed(2)}"/>`;
+          break;
+        case 'moleLip':
+          markSvg = `<circle cx="${80 + 11}" cy="${my - 7}" r="1.9" fill="#2A1712"/>`;
+          break;
+      }
+
+      // ---------------------------------------------------------------- CUERPO
+      const ear = (x, dir) => `<ellipse cx="${x}" cy="${eyeY + 6}" rx="6.5" ry="10.5" fill="${skin}" stroke="${skinLine}" stroke-width="1.5"/>
+        <path d="M${x + dir * 1.5},${eyeY + 1} Q${x + dir * 4},${eyeY + 6} ${x + dir * 1},${eyeY + 11}" fill="none" stroke="${shade}" stroke-width="1.8" stroke-linecap="round"/>`;
+      const collarY = Math.max(chinY + 8, 150);
+      const neckTop = chinY - 18;
 
       return `
-        <svg viewBox="0 0 160 180" class="w-full h-full block select-none" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <radialGradient id="faceGrad-${uid}" cx="50%" cy="42%" r="60%">
-              <stop offset="0%" stop-color="${dna.skinBase}"/>
-              <stop offset="76%" stop-color="${dna.skinBase}"/>
-              <stop offset="100%" stop-color="${dna.skinShade}" stop-opacity="0.92"/>
-            </radialGradient>
-          </defs>
-          ${backHair}
-          <!-- Shoulders & Shirt -->
-          <path d="M22,180 C25,155 49,149 66,147 L94,147 C111,149 135,155 138,180 Z" fill="${dna.shirtColor}" stroke="${stroke}" stroke-width="2"/>
-          <path d="M64,148 Q80,160 96,148" fill="none" stroke="${stroke}" stroke-width="1.8" opacity="0.45"/>
-          <!-- Neck & Chin Shadow -->
-          <rect x="68" y="132" width="24" height="24" rx="8" fill="${dna.skinBase}" stroke="${stroke}" stroke-width="1.9"/>
-          <path d="M68,136 Q80,149 92,136 L92,147 Q80,152 68,147 Z" fill="${dna.skinShade}" opacity="0.72"/>
-          <!-- Ears -->
-          <ellipse cx="${earXLeft}" cy="95" rx="6" ry="10.5" fill="${dna.skinBase}" stroke="${stroke}" stroke-width="1.9"/>
-          <path d="M${earXLeft - 1.5},91 Q${earXLeft - 3.5},95 ${earXLeft - 1},99" fill="none" stroke="${dna.skinShade}" stroke-width="1.6" stroke-linecap="round"/>
-          <ellipse cx="${earXRight}" cy="95" rx="6" ry="10.5" fill="${dna.skinBase}" stroke="${stroke}" stroke-width="1.9"/>
-          <path d="M${earXRight + 1.5},91 Q${earXRight + 3.5},95 ${earXRight + 1},99" fill="none" stroke="${dna.skinShade}" stroke-width="1.6" stroke-linecap="round"/>
-          <!-- Head -->
-          <path d="${facePath}" fill="url(#faceGrad-${uid})" stroke="${stroke}" stroke-width="2"/>
-          <!-- Subtle natural cheek warmth -->
-          <ellipse cx="53" cy="105" rx="7.5" ry="4" fill="${skinBlush}" opacity="0.16"/>
-          <ellipse cx="107" cy="105" rx="7.5" ry="4" fill="${skinBlush}" opacity="0.16"/>
-          ${markSvg}
-          ${eyesSvg}
-          ${browsSvg}
-          ${noseSvg}
-          ${mouthSvg}
-          ${frontHair}
-        </svg>
-      `;
+    <svg viewBox="0 0 160 180" class="w-full h-full block select-none" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <clipPath id="face-${uid}"><path d="${F.path}"/></clipPath>
+        <pattern id="stub-${uid}" width="3" height="3" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="0.6" fill="${hairDark}" opacity="0.55"/></pattern>
+      </defs>
+      ${back}
+      <path d="M10,180 C12,${collarY + 4} 36,${collarY - 4} 62,${collarY - 6} L98,${collarY - 6} C124,${collarY - 4} 148,${collarY + 4} 150,180 Z" fill="${shirt}" stroke="${shirtLine}" stroke-width="1.5"/>
+      <path d="M68,${neckTop} L68,${collarY - 4} Q80,${collarY + 8} 92,${collarY - 4} L92,${neckTop} Z" fill="${skin}" stroke="${skinLine}" stroke-width="1.5"/>
+      <path d="M68,${chinY - 6} Q80,${chinY + 8} 92,${chinY - 6} L92,${chinY + 4} Q80,${chinY + 10} 68,${chinY + 4} Z" fill="${shade}" opacity="0.7"/>
+      <path d="M62,${collarY - 6} Q80,${collarY + 12} 98,${collarY - 6}" fill="none" stroke="${shirtLine}" stroke-width="1.5"/>
+      ${braidsLayer}
+      ${ear(80 - cW - 1, 1)}
+      ${ear(80 + cW + 1, -1)}
+      <path d="${F.path}" fill="${skin}"/>
+      <g clip-path="url(#face-${uid})">
+        <ellipse cx="${80 + cW + 16}" cy="${eyeY + 12}" rx="34" ry="${(chinY - top) * 0.66}" fill="${shade}" opacity="0.3"/>
+        <ellipse cx="80" cy="${chinY + 6}" rx="26" ry="10" fill="${shade}" opacity="0.3"/>
+        ${shadowShape ? `<path d="${shadowShape}" fill="${shade}" opacity="0.55" transform="translate(1.5,3.5)"/>` : ''}
+      </g>
+      <path d="${F.path}" fill="none" stroke="${skinLine}" stroke-width="1.6"/>
+      <ellipse cx="${80 - 24}" cy="${eyeY + 15}" rx="8" ry="4.5" fill="${blush}" opacity="0.2"/>
+      <ellipse cx="${80 + 24}" cy="${eyeY + 15}" rx="8" ry="4.5" fill="${blush}" opacity="0.2"/>
+      ${markSvg}
+      ${eyesSvg}
+      ${browsSvg}
+      ${noseSvg}
+      ${mouthSvg}
+      ${front}
+    </svg>`;
     }
 
     // =========================================================================
@@ -1157,7 +1324,7 @@
     // =========================================================================
     const STORAGE_KEY = 'master_face_v1';
     const DAILY_PROGRESS_KEY = 'master_face_daily_progress_v1';
-    const DAILY_SEED_VERSION = 2;
+    const DAILY_SEED_VERSION = 3;
 
     const DEFAULT_STATS = {
       roundsPlayed: 0,
@@ -1302,10 +1469,10 @@
         p2 = createRandomDNA(rng);
         tries++;
       }
-      const { dna: child } = generateChild(p1, p2, rng);
-      document.getElementById('demo-p1').innerHTML = renderPortraitSVG(p1);
-      document.getElementById('demo-p2').innerHTML = renderPortraitSVG(p2);
-      document.getElementById('demo-child').innerHTML = renderPortraitSVG(child);
+      const { dna: child } = generateChild(p1, p2, rng, 'easy');
+      document.getElementById('demo-p1').innerHTML = renderPortraitSVG(p1, 'easy');
+      document.getElementById('demo-p2').innerHTML = renderPortraitSVG(p2, 'easy');
+      document.getElementById('demo-child').innerHTML = renderPortraitSVG(child, 'easy');
     }
 
     function updateMenuMeta() {
@@ -1514,9 +1681,9 @@
       syncHintButtons();
       setStickyZoom(false);
 
-      document.getElementById('target-portrait').innerHTML = renderPortraitSVG(round.child);
-      document.getElementById('sticky-target-portrait').innerHTML = renderPortraitSVG(round.child);
-      document.getElementById('sticky-target-portrait-large').innerHTML = renderPortraitSVG(round.child);
+      document.getElementById('target-portrait').innerHTML = renderPortraitSVG(round.child, round.difficulty);
+      document.getElementById('sticky-target-portrait').innerHTML = renderPortraitSVG(round.child, round.difficulty);
+      document.getElementById('sticky-target-portrait-large').innerHTML = renderPortraitSVG(round.child, round.difficulty);
 
       document.getElementById('reveal-panel').classList.add('hidden');
       document.getElementById('action-bar').classList.toggle('hidden', game.roundOver);
@@ -1572,7 +1739,7 @@
         btn.innerHTML = `
           ${badgeHtml}
           <div class="w-full aspect-[8/9] max-w-[130px] rounded-xl bg-[var(--background)] overflow-hidden">
-            ${renderPortraitSVG(cand.dna)}
+            ${renderPortraitSVG(cand.dna, round.difficulty)}
           </div>
           <span class="text-xs font-medium tracking-tight">${cand.name}</span>
         `;
@@ -1701,7 +1868,7 @@
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-2.5">
               <div class="w-11 aspect-[8/9] rounded-lg overflow-hidden border border-[var(--primary)] bg-[var(--card)] shrink-0">
-                ${renderPortraitSVG(round.child)}
+                ${renderPortraitSVG(round.child, round.difficulty)}
               </div>
               <div class="leading-tight">
                 <div class="text-xs font-semibold text-[var(--foreground)]">Mezcla de tono de piel</div>
@@ -1732,7 +1899,7 @@
       breakdownEl.innerHTML = parents.map(p => `
         <div class="flex items-center gap-3 p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
           <div class="w-16 aspect-[8/9] rounded-lg overflow-hidden border border-[var(--border)] shrink-0">
-            ${renderPortraitSVG(p.dna)}
+            ${renderPortraitSVG(p.dna, round.difficulty)}
           </div>
           <div class="space-y-1.5 min-w-0">
             <div class="text-sm font-bold">${p.name}</div>
