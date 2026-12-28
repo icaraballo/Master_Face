@@ -1,0 +1,13 @@
+.DS_Store
+Thumbs.db
+*.log
+.env*
+.claude/settings.local.json
+node_modules/
+
+# App de Android (app-android/): la copia de la web, lo fabricado y las claves
+app-android/www/
+*.apk
+*.aab
+*.jks
+*.keystore

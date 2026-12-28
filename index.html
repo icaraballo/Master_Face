@@ -2045,6 +2045,16 @@
     document.querySelectorAll('.modal-close').forEach(b => b.addEventListener('click', closeModals));
     backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModals(); });
 
+    // En la app de Android, «atrás» cierra lo que haya encima, vuelve al menú y en el menú pregunta.
+    function goBack() {
+      const shown = (id) => !document.getElementById(id).classList.contains('hidden');
+      if (shown('modal-backdrop')) return closeModals();
+      if (shown('zoom-view')) return closeZoom();
+      if (!shown('view-menu')) { updateMenuMeta(); return showView('menu'); }
+      if (confirm('¿Salir de Master Face?')) window.Capacitor.Plugins.App.exitApp();
+    }
+    if (window.Capacitor?.isNativePlatform?.()) window.Capacitor.Plugins.App?.addListener('backButton', goBack);
+
     // Boot
     renderMenuDemo();
     updateMenuMeta();

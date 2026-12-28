@@ -1,0 +1,13 @@
+{
+  "appId": "icaraballo.masterface",
+  "appName": "Master Face",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#F7F4EE"
+  },
+  "plugins": {
+    "SystemBars": {
+      "style": "LIGHT"
+    }
+  }
+}
