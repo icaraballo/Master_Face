@@ -3,8 +3,11 @@
 // entrada, version.json, la versión del pie de index.html y la de app-android (lo comprueba app-android/copiar-web.mjs).
 // Usa la pieza común avisos-version.js, copia exacta de Vault_Proyectos/Comun/ (no se edita aquí).
 (function () {
-  var VERSION = '0.6';
+  var VERSION = '0.7';
   var NOVEDADES = {
+    '0.7': [
+      '+ La app se actualiza desde Google Play: si hay una versión nueva, te la pide al abrir.'
+    ],
     '0.6': [
       '+ Página de Privacidad, junto a la versión: qué guarda el juego (sólo en tu dispositivo) y qué no hace.',
       '+ Al abrir una versión nueva, aquí verás lo que ha cambiado.'

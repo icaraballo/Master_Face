@@ -1,6 +1,6 @@
 {
   "name": "master-face-android",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "license": "UNLICENSED",
   "description": "Master Face como app de Android (Capacitor). La web de la carpeta de arriba es el original: aquí sólo se copia y se empaqueta.",
@@ -13,7 +13,8 @@
   "dependencies": {
     "@capacitor/android": "8.6.0",
     "@capacitor/app": "8.1.2",
-    "@capacitor/core": "8.6.0"
+    "@capacitor/core": "8.6.0",
+    "@capawesome/capacitor-app-update": "8.1.1"
   },
   "devDependencies": {
     "@capacitor/assets": "^4.0.0",
