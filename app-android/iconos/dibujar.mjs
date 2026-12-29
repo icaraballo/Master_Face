@@ -1,5 +1,5 @@
 // Dibuja los originales del icono y la pantalla de arranque (una cara hecha por el propio juego) en
-// ../assets/, de donde `npx @capacitor/assets generate --android` saca todos los tamaños.
+// ../assets/, de donde `npx -p @capacitor/assets@4.0.0 capacitor-assets generate --android` saca todos los tamaños.
 // Uso: node iconos/dibujar.mjs  (necesita Chrome; ruta en CHROME o la de Windows por defecto)
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
