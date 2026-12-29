@@ -5,7 +5,10 @@ Juego web diario de deducción facial: observa un retrato generado proceduralmen
 ## Jugar online
 👉 https://icaraballo.github.io/Master_Face/
 
-## Características del prototipo (v0.5)
+## Privacidad
+Sin cuentas, publicidad ni analítica: lo que se guarda se queda en tu dispositivo. Detalle en la [política de privacidad](https://icaraballo.github.io/Master_Face/privacidad.html).
+
+## Características del prototipo (v0.6)
 - **Reto del Día (5 rondas):** semilla diaria consistente por fecha y dificultad progresiva (4 → 6 → 8 candidatos).
 - **Modo Práctica:** partidas infinitas en dificultad Fácil, Media o Difícil.
 - **Retratos en ilustración plana paramétrica:** forma de rostro, ojos, cejas, nariz, boca, pelo, rasgos especiales (pecas, lunares, hoyuelos, barbilla partida, mejillas sonrosadas) y tono de piel.

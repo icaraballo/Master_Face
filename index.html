@@ -20,7 +20,16 @@
       --success: #2D7A4F;
       --warning: #C58B1B;
       --error: #C44536;
+      /* Los avisos de versión (avisos-version.js) con los colores del juego */
+      --av-fondo: var(--card);
+      --av-texto: var(--foreground);
+      --av-acento: var(--primary);
+      --av-acento-texto: var(--primary-foreground);
+      --av-fuente-titulo: Georgia, serif;
+      --av-bloqueo-fondo: var(--background);
+      --av-bloqueo-texto: var(--foreground);
     }
+    button.av-boton { background: var(--av-acento); }  /* Tailwind deja los botones sin fondo */
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
@@ -206,8 +215,7 @@
         <span id="menu-date-label"></span>
         <span>•</span>
         <span id="menu-streak-label">Racha actual: 0 días</span>
-        <span>•</span>
-        <span>v0.5</span>
+        <span class="basis-full flex items-center justify-center gap-1.5"><span>v0.6</span>·<a href="privacidad.html" class="underline underline-offset-4 hover:text-[var(--foreground)] py-3 -my-3 px-1">Privacidad</a></span>
       </div>
     </section>
 
@@ -344,6 +352,8 @@
     </div>
   </div>
 
+  <script src="avisos-version.js"></script>
+  <script src="novedades.js"></script>
   <script>
     // =========================================================================
     // 1. SEEDED PRNG (for consistent Daily Challenge)
