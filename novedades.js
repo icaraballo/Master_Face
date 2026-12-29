@@ -3,8 +3,13 @@
 // entrada, version.json, la versión del pie de index.html y la de app-android (lo comprueba app-android/copiar-web.mjs).
 // Usa la pieza común avisos-version.js, copia exacta de Vault_Proyectos/Comun/ (no se edita aquí).
 (function () {
-  var VERSION = '0.7';
+  var VERSION = '0.8';
   var NOVEDADES = {
+    '0.8': [
+      '+ Quince rasgos nuevos: caras, ojos, cejas, narices y bocas. Algunos se parecen mucho a los de antes.',
+      '~ Cada persona tiene ahora pequeñas diferencias propias, que no se heredan.',
+      '~ En Media y Difícil hay más parecidos engañosos.'
+    ],
     '0.7': [
       '+ La app se actualiza desde Google Play: si hay una versión nueva, te la pide al abrir.'
     ],

@@ -215,7 +215,7 @@
         <span id="menu-date-label"></span>
         <span>•</span>
         <span id="menu-streak-label">Racha actual: 0 días</span>
-        <span class="basis-full flex items-center justify-center gap-1.5"><span>v0.7</span>·<a href="privacidad.html" class="underline underline-offset-4 hover:text-[var(--foreground)] py-3 -my-3 px-1">Privacidad</a></span>
+        <span class="basis-full flex items-center justify-center gap-1.5"><span>v0.8</span>·<a href="privacidad.html" class="underline underline-offset-4 hover:text-[var(--foreground)] py-3 -my-3 px-1">Privacidad</a></span>
       </div>
     </section>
 
@@ -434,11 +434,12 @@
       { id: 'gray',  hex: '#6C7E91', ring: '#455362', label: 'Ojos grises' }
     ];
 
-    const FACE_SHAPES = ['oval', 'round', 'square', 'heart', 'long'];
-    const EYE_SHAPES  = ['almond', 'round', 'hooded', 'upturned', 'downturned'];
-    const EYEBROWS    = ['thick', 'arched', 'straight', 'soft', 'angled'];
-    const NOSES       = ['button', 'straight', 'wide', 'aquiline', 'upturned'];
-    const MOUTHS      = ['smile', 'full', 'thin', 'serene', 'wide'];
+    // Las tres últimas de cada lista son de la v0.8 (T-10): una clara y dos «puente» entre variantes (ver TRAIT_BRIDGES)
+    const FACE_SHAPES = ['oval', 'round', 'square', 'heart', 'long', 'pear', 'softSquare', 'diamond'];
+    const EYE_SHAPES  = ['almond', 'round', 'hooded', 'upturned', 'downturned', 'narrow', 'large', 'sleepy'];
+    const EYEBROWS    = ['thick', 'arched', 'straight', 'soft', 'angled', 'sloped', 'fullArch', 'fineAngle'];
+    const NOSES       = ['button', 'straight', 'wide', 'aquiline', 'upturned', 'slender', 'broadButton', 'softAquiline'];
+    const MOUTHS      = ['smile', 'full', 'thin', 'serene', 'wide', 'downcast', 'pout', 'halfSmile'];
     const HAIR_STYLES = ['shortCrop', 'curlyAfro', 'bob', 'longWavy', 'bun', 'buzz', 'sidePart', 'shaggy', 'braids', 'curlyShort'];
     const MARKS       = ['none', 'freckles', 'beautyMark', 'dimples', 'cleftChin', 'rosyCheeks', 'moleLip'];
 
@@ -482,6 +483,15 @@
     const DOMINANCE = { easy: 0.85, medium: 0.72, hard: 0.62 };
     // El color de pelo apenas se mezcla (solo un matiz) para evitar tonos artificiales.
     const HAIR_COLOR_DOMINANCE = 0.9;
+
+    // Diferencias propias de cada persona (T-06): no se heredan ni cuentan como rasgo, para que haya que
+    // reconocer el tipo de rasgo y no la forma exacta. Máximo a cada lado, en unidades del dibujo.
+    const OWN_RANGE = { eyeGap: 1.6, faceW: 0.03, browY: 1.2, noseY: 1.2, mouthY: 1.6, tilt: 1.8 };
+    const OWN_VARIATION = { easy: 0.6, medium: 0.8, hard: 1 };
+    const createOwn = (rng) => Object.fromEntries(Object.keys(OWN_RANGE).map(key => [key, rng() * 2 - 1]));
+    // Medidas propias ya escaladas a la dificultad (sin `own`, cara simétrica de siempre)
+    const ownOf = (dna, difficulty) => Object.fromEntries(Object.entries(OWN_RANGE)
+      .map(([key, max]) => [key, ((dna.own && dna.own[key]) || 0) * max * (OWN_VARIATION[difficulty] ?? OWN_VARIATION.medium)]));
 
     // Helper: pick random element with RNG
     const pick = (arr, rng) => arr[Math.floor(rng() * arr.length)];
@@ -533,7 +543,8 @@
         hairStyle: pick(HAIR_STYLES, rng),
         hairColor: pick(HAIR_COLORS, rng).id,
         mark,
-        shirtColor: pick(SHIRT_COLORS, rng)
+        shirtColor: pick(SHIRT_COLORS, rng),
+        own: createOwn(rng)
       };
     }
 
@@ -628,7 +639,8 @@
         hairStyle: hairStyleSrc.hairStyle,
         hairColor: hairColorSrc.hairColor,
         mark,
-        shirtColor: pick(SHIRT_COLORS, rng)
+        shirtColor: pick(SHIRT_COLORS, rng),
+        own: createOwn(rng)
       };
 
       // Herencia mezclada: cada rasgo viene sobre todo del progenitor dominante,
@@ -741,7 +753,29 @@
       }
     }
 
-    function buildDecoyWithTargets(rng, child, existing, splitHair, forcedSkinId, minSim, maxSim, requiredTotal, parentA, parentB, minUnexplainedGap, hairMode = null) {
+    // ---- Rasgos primos (T-10): variantes a medio camino entre otras dos, para que haya dudas razonables ----
+    const TRAIT_BRIDGES = {
+      faceShape: { softSquare: ['round', 'square'], diamond: ['heart', 'oval'] },
+      eyeShape:  { large: ['almond', 'round'], sleepy: ['hooded', 'downturned'] },
+      eyebrows:  { fullArch: ['thick', 'arched'], fineAngle: ['soft', 'angled'] },
+      nose:      { broadButton: ['button', 'wide'], softAquiline: ['straight', 'aquiline'] },
+      mouth:     { pout: ['full', 'serene'], halfSmile: ['smile', 'wide'] }
+    };
+    // En cuántos rasgos lleva cada señuelo un «primo» del rasgo del objetivo
+    const COUSIN_TRAITS = { easy: 0, medium: 1, hard: 2 };
+
+    function cousinsOf(trait, value) {
+      const bridges = TRAIT_BRIDGES[trait];
+      return bridges[value] || Object.keys(bridges).filter(b => bridges[b].includes(value));
+    }
+
+    function applyCousins(d, child, count, rng) {
+      const traits = shuffle(Object.keys(TRAIT_BRIDGES), rng)
+        .filter(t => d[t] !== child[t] && cousinsOf(t, child[t]).length);
+      for (const t of traits.slice(0, count)) d[t] = pick(cousinsOf(t, child[t]), rng);
+    }
+
+    function buildDecoyWithTargets(rng, child, existing, splitHair, forcedSkinId, minSim, maxSim, requiredTotal, parentA, parentB, minUnexplainedGap, hairMode = null, cousinCount = 0) {
       const pool = [parentA, parentB, ...existing];
       let best = null;
       let bestPenalty = Infinity;
@@ -761,6 +795,8 @@
           else if (traitRoll === 'hairStyle' && !hairMode) d.hairStyle = child.hairStyle;
           else if (traitRoll === 'hairColor' && !hairMode) d.hairColor = child.hairColor;
         }
+
+        if (cousinCount) applyCousins(d, child, cousinCount, rng);
 
         // Con coartada de pelo, la similitud se mide sin el pelo (ya se ha forzado a propósito)
         const sim = hairMode
@@ -911,7 +947,7 @@
           const d = buildDecoyWithTargets(
             rng, child, decoys, splitHair, decoySkinPlan[i],
             minSim, maxSim, requiredTotal, parentA, parentB, minUnexplainedGap,
-            hairPlan[i] || null
+            hairPlan[i] || null, COUSIN_TRAITS[difficulty] || 0
           );
           decoys.push(d);
         }
@@ -965,7 +1001,10 @@
       round:  [[0, 50], [28, 52], [42, 66], [46, 94], [42, 117], [26, 133], [0, 137]],
       square: [[0, 47], [30, 48], [41, 60], [42, 92], [41, 122], [31, 135], [0, 137]],
       heart:  [[0, 47], [31, 49], [45, 63], [43, 88], [31, 113], [13, 134], [0, 143]],
-      long:   [[0, 39], [23, 41], [33, 57], [34, 94], [31, 127], [18, 147], [0, 154]]
+      long:   [[0, 39], [23, 41], [33, 57], [34, 94], [31, 127], [18, 147], [0, 154]],
+      pear:       [[0, 46], [24, 48], [36, 62], [39, 90], [43, 119], [31, 136], [0, 141]],
+      softSquare: [[0, 48], [29, 50], [41, 63], [44, 93], [41, 119], [28, 134], [0, 138]],
+      diamond:    [[0, 46], [27, 48], [41, 63], [44, 89], [33, 113], [14, 135], [0, 143]]
     };
 
     function smoothClosedPath(pts, tension = 1) {
@@ -981,11 +1020,11 @@
       return d + ' Z';
     }
 
-    function faceLayout(shape, k = 1, other = shape, w = 1) {
+    function faceLayout(shape, k = 1, other = shape, w = 1, own = {}) {
       const base = FACE_GEOM.oval, A = FACE_GEOM[shape] || base, Bg = FACE_GEOM[other] || A;
       const rs = A.map(([x, y], i) => {
         const mx = x * w + Bg[i][0] * (1 - w), my = y * w + Bg[i][1] * (1 - w);
-        return [base[i][0] + (mx - base[i][0]) * k, base[i][1] + (my - base[i][1]) * k];
+        return [(base[i][0] + (mx - base[i][0]) * k) * (1 + (own.faceW || 0)), base[i][1] + (my - base[i][1]) * k];
       });
       const top = rs[0][1];
       const chinY = rs[rs.length - 1][1];
@@ -995,8 +1034,8 @@
       const tW = rs[2][0];                 // ancho en sienes
       const cW = rs[3][0];                 // ancho en pómulos
       const eyeY = top + (chinY - top) * 0.43;
-      const noseY = eyeY + (chinY - eyeY) * 0.40;
-      const mouthY = eyeY + (chinY - eyeY) * 0.66;
+      const noseY = eyeY + (chinY - eyeY) * 0.40 + (own.noseY || 0);
+      const mouthY = eyeY + (chinY - eyeY) * 0.66 + (own.mouthY || 0);
       const hairY = top + (eyeY - top) * 0.34;   // línea de nacimiento del pelo
       return { path: smoothClosedPath(outline), top, chinY, tW, cW, eyeY, noseY, mouthY, hairY, shape };
     }
@@ -1012,7 +1051,10 @@
       round:      { w: 8.2, up: -11,  lo: 9,   inY: 0,   outY: 0,    flick: -2.5, lid: 0 },
       hooded:     { w: 9,   up: -4.5, lo: 4.5, inY: 0.5, outY: 1,    flick: -1,   lid: 1 },
       upturned:   { w: 9.5, up: -7,   lo: 4.5, inY: 2,   outY: -5,   flick: -3.5, lid: 0 },
-      downturned: { w: 9.5, up: -7,   lo: 4,   inY: -2,  outY: 5,    flick: 2.5,  lid: 0 }
+      downturned: { w: 9.5, up: -7,   lo: 4,   inY: -2,  outY: 5,    flick: 2.5,  lid: 0 },
+      narrow:     { w: 10.8, up: -4.2, lo: 2.8, inY: 0.8, outY: -1.8, flick: -2,  lid: 0 },
+      large:      { w: 9.8, up: -9.8, lo: 7,   inY: 0.3, outY: -0.3, flick: -2,   lid: 0 },
+      sleepy:     { w: 9.3, up: -5.8, lo: 4.3, inY: -0.8, outY: 3,   flick: 0.8,  lid: 0.5 }
     };
     const BROW_PARAMS = {
       _:        { th: 2.4, arch: 3,   sharp: 0.1, inner: 0,   op: 0.9 },
@@ -1020,7 +1062,10 @@
       arched:   { th: 2.2, arch: 7,   sharp: 0.3, inner: 1,   op: 1 },
       straight: { th: 3,   arch: 0.3, sharp: 0,   inner: 0,   op: 1 },
       soft:     { th: 1.8, arch: 3,   sharp: 0,   inner: 0,   op: 0.5 },
-      angled:   { th: 2.6, arch: 5,   sharp: 1,   inner: 2.5, op: 1 }
+      angled:   { th: 2.6, arch: 5,   sharp: 1,   inner: 2.5, op: 1 },
+      sloped:    { th: 2.8, arch: 2.2, sharp: 0,   inner: -5.5,  op: 1 },
+      fullArch:  { th: 3.8, arch: 5.2, sharp: 0.2, inner: 0.8, op: 1 },
+      fineAngle: { th: 2,   arch: 4.2, sharp: 0.6, inner: 1.4, op: 0.75 }
     };
     const NOSE_PARAMS = {
       _:        { width: 6,   bump: 0,   hook: 0,   ball: 0.4, bridge: 0.5, nostril: 0.3, up: 0 },
@@ -1028,7 +1073,10 @@
       straight: { width: 5.5, bump: 0,   hook: 0,   ball: 0.2, bridge: 1,   nostril: 0.2, up: 0 },
       wide:     { width: 11,  bump: 0,   hook: 0,   ball: 0.5, bridge: 0.3, nostril: 0.6, up: 0 },
       aquiline: { width: 5.5, bump: 4.5, hook: 2.2, ball: 0,   bridge: 1,   nostril: 0.1, up: -1 },
-      upturned: { width: 6.5, bump: 0,   hook: 0,   ball: 0.4, bridge: 0.2, nostril: 0.75, up: 3 }
+      upturned: { width: 6.5, bump: 0,   hook: 0,   ball: 0.4, bridge: 0.2, nostril: 0.75, up: 3 },
+      slender:      { width: 4,   bump: 0,   hook: 0,   ball: 0.1, bridge: 0.8, nostril: 0,    up: -4.5 },
+      broadButton:  { width: 8,   bump: 0,   hook: 0,   ball: 0.9, bridge: 0.1, nostril: 0.4,  up: 0.4 },
+      softAquiline: { width: 5.5, bump: 2.4, hook: 1.1, ball: 0.1, bridge: 1,   nostril: 0.15, up: -0.5 }
     };
     const MOUTH_PARAMS = {
       _:      { hw: 10, up: 2.2, lo: 3,   curve: 0.5, open: 0 },
@@ -1036,7 +1084,10 @@
       full:   { hw: 11, up: 4.5, lo: 6.5, curve: 0,   open: 0 },
       thin:   { hw: 10, up: 0.9, lo: 1.4, curve: 0,   open: 0 },
       serene: { hw: 7,  up: 2.4, lo: 3.4, curve: 0.8, open: 0 },
-      wide:   { hw: 16, up: 1.4, lo: 2.6, curve: 3,   open: 0 }
+      wide:   { hw: 16, up: 1.4, lo: 2.6, curve: 3,   open: 0 },
+      downcast:  { hw: 11,  up: 2,   lo: 3.2, curve: -2.4, open: 0 },
+      pout:      { hw: 8.6, up: 3.6, lo: 5.2, curve: 0.4,  open: 0 },
+      halfSmile: { hw: 14,  up: 1.7, lo: 2.8, curve: 3,    open: 3 }
     };
 
 
@@ -1074,9 +1125,10 @@
       const shirt = dna.shirtColor, shirtLine = blendHex(shirt, '#101010', 0.4);
 
       const fm = mixOf('faceShape');
-      const F = faceLayout(dna.faceShape, k, fm.other, fm.w);
+      const own = ownOf(dna, difficulty);
+      const F = faceLayout(dna.faceShape, k, fm.other, fm.w, own);
       const { top, chinY, tW, cW, eyeY, noseY, mouthY, hairY } = F;
-      const ex = 17;                                  // separación de ojos
+      const ex = 17 + own.eyeGap;                     // separación de ojos
       const L = 80 - ex, R = 80 + ex;
 
       // ---------------------------------------------------------------- PELO
@@ -1262,7 +1314,7 @@
 
       // ---------------------------------------------------------------- CEJAS
       const B = P(BROW_PARAMS, 'eyebrows');
-      const by = eyeY - 13;
+      const by = eyeY - 13 + own.browY;
       const brow = (cx, dir) => {
         const i = [cx - dir * 9, by + 2 + B.inner], o = [cx + dir * 10, by + 1];
         const peak = [cx + dir * 3, by + 1.5 - B.arch];
@@ -1348,6 +1400,7 @@
         <path d="M${x + dir * 1.5},${eyeY + 1} Q${x + dir * 4},${eyeY + 6} ${x + dir * 1},${eyeY + 11}" fill="none" stroke="${shade}" stroke-width="1.8" stroke-linecap="round"/>`;
       const collarY = Math.max(chinY + 8, 150);
       const neckTop = chinY - 18;
+      const turn = `rotate(${own.tilt.toFixed(2)} 80 ${(chinY + 2).toFixed(1)})`;   // la cabeza se inclina sobre el cuello
 
       return `
     <svg viewBox="${view}" preserveAspectRatio="xMidYMid slice" aria-hidden="true" class="w-full h-full block select-none" xmlns="http://www.w3.org/2000/svg">
@@ -1356,11 +1409,12 @@
         <clipPath id="skull-${uid}">${skull ? `<path d="${skull} Z"/><rect x="0" y="${sideY - 0.5}" width="160" height="190"/>` : '<rect width="160" height="190"/>'}</clipPath>
         <pattern id="stub-${uid}" width="3" height="3" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="0.6" fill="${hairDark}" opacity="0.55"/></pattern>
       </defs>
-      ${back}
+      <g transform="${turn}">${back}</g>
       <path d="M10,180 C12,${collarY + 4} 36,${collarY - 4} 62,${collarY - 6} L98,${collarY - 6} C124,${collarY - 4} 148,${collarY + 4} 150,180 Z" fill="${shirt}" stroke="${shirtLine}" stroke-width="1.5"/>
       <path d="M68,${neckTop} L68,${collarY - 4} Q80,${collarY + 8} 92,${collarY - 4} L92,${neckTop} Z" fill="${skin}" stroke="${skinLine}" stroke-width="1.5"/>
       <path d="M68,${chinY - 6} Q80,${chinY + 8} 92,${chinY - 6} L92,${chinY + 4} Q80,${chinY + 10} 68,${chinY + 4} Z" fill="${shade}" opacity="0.7"/>
       <path d="M62,${collarY - 6} Q80,${collarY + 12} 98,${collarY - 6}" fill="none" stroke="${shirtLine}" stroke-width="1.5"/>
+      <g transform="${turn}">
       ${braidsLayer}
       ${ear(80 - cW - 1, 1)}
       ${ear(80 + cW + 1, -1)}
@@ -1381,6 +1435,7 @@
       ${noseSvg}
       ${mouthSvg}
       ${front}
+      </g>
     </svg>`;
     }
 
@@ -1389,7 +1444,7 @@
     // =========================================================================
     const STORAGE_KEY = 'master_face_v1';
     const DAILY_PROGRESS_KEY = 'master_face_daily_progress_v1';
-    const DAILY_SEED_VERSION = 4;
+    const DAILY_SEED_VERSION = 5;
     const DAILY_SCHEDULE = ['easy', 'medium', 'medium', 'hard', 'hard'];
     // En Fácil, con 4 caras y 3 intentos era imposible perder.
     const LIVES = { easy: 2, medium: 3, hard: 3 };
@@ -1834,7 +1889,7 @@
     // Recorte de un rasgo (proporción 2:1) a partir de las anclas de la cara
     function traitView(trait, dna, difficulty) {
       const fm = (dna.mix && dna.mix.faceShape) || { other: dna.faceShape, w: 1 };
-      const F = faceLayout(dna.faceShape, TRAIT_INTENSITY[difficulty], fm.other, fm.w);
+      const F = faceLayout(dna.faceShape, TRAIT_INTENSITY[difficulty], fm.other, fm.w, ownOf(dna, difficulty));
       const box = (cy, w) => `${80 - w / 2} ${(cy - w / 4).toFixed(1)} ${w} ${w / 2}`;
       switch (trait) {
         case 'eyes':      return box(F.eyeY + 3, 58);
